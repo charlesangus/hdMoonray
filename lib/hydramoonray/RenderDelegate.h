@@ -29,6 +29,7 @@ class VolumeShader;
 
 namespace hdMoonray {
 
+class Mesh;
 class Renderer;
 
 /// This is the object created by RendererPlugin that implements all
@@ -316,9 +317,11 @@ public:
     // dirty prims, and a scene index may not send notices during SyncAll, when
     // most of these changes are found. So these only queue the prims, and
     // sendPendingDirty() dirties them from the render pass's execute.
+    // markAllRprimsDirty() takes only bits whose locators are the same for
+    // every prim type.
     void markAllRprimsDirty(pxr::HdDirtyBits bits);
-    void markRprimDirty(const pxr::SdfPath& id, pxr::HdDirtyBits bits);
-    void markSprimDirty(const pxr::SdfPath& id);
+    void markRprimVisibilityDirty(const pxr::SdfPath& id);
+    void markLightsDirty();
 
     // Sends the queued prims' dirtying to the render index, outside SyncAll, and
     // returns true when there was some, so that they sync on the next execute.
@@ -336,12 +339,13 @@ public:
     // Called by the render pass's sync, after sprims and before rprims: takes
     // the window from the scene's primary camera, or from the camera last
     // rendered through when there is none, and marks the sampled rprim data
-    // dirty when it changed so rprims sync again over the new window.
+    // dirty when it changed, so rprims resync over the new window on the next
+    // execute.
     void syncMotionWindow();
 
     // Called by the render pass with the interval its camera renders over. Returns
     // true, after marking the sampled rprim data dirty, when rprims were sampled
-    // over a different interval and must sync again.
+    // over a different interval and must resync on the next execute.
     bool resampleMotionIfWindowChanged(const pxr::SdfPath& cameraId, const pxr::GfVec2f& window);
 
     // Frames per second from the stage's time codes per second, used to scale
@@ -411,12 +415,21 @@ private:
     std::set<pxr::HdSprim*> mLights;
     std::set<pxr::HdRprim*> mProcedurals;
     std::set<pxr::HdRprim*> mVolumes;
+    std::set<Mesh*> mMeshes;
+    std::set<pxr::HdRprim*> mCurvesAndPoints;
     void setDefaultLight(bool);
 
+    // Subdivision settings resync only meshes with a subdivision scheme, and
+    // double-sidedness every prim but volumes, which have no surface.
+    void markSubdivisionMeshesDirty();
+    void markDoubleSidedDirty();
+
     std::mutex mPendingDirtyMutex;
-    std::map<pxr::SdfPath, pxr::HdDirtyBits> mPendingRprimDirty;
     pxr::HdDirtyBits mPendingAllRprimsDirty = 0;
-    std::set<pxr::SdfPath> mPendingSprimDirty;
+    std::set<pxr::SdfPath> mPendingVisibilityDirty;
+    bool mPendingSubdivisionDirty = false;
+    bool mPendingDoubleSidedDirty = false;
+    bool mPendingLightsDirty = false;
     bool mCommittedResources = false;
 
     pxr::UsdImagingDelegate* mUsdImagingDelegate = nullptr;

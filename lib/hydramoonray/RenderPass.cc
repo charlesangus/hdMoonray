@@ -154,10 +154,12 @@ RenderPass::_Execute(const pxr::HdRenderPassStateSharedPtr& renderPassState,
     }
 
     // Prims dirtied by render setting changes found since the last execute,
-    // most during SyncAll, sync on the next execute, which must come before
-    // the render reports convergence.
+    // most during SyncAll, sync on the next execute. Rendering before then
+    // would render them stale, and that execute must come before the render
+    // reports convergence.
     if (renderDelegate.sendPendingDirty(*GetRenderIndex())) {
         mDeferIsConverged = false;
+        return;
     }
 
     const pxr::SdfPath& dicingPath = renderDelegate.getDicingCamera();

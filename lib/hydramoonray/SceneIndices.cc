@@ -254,7 +254,7 @@ dirtyPrims(HdRenderIndex& index, const HdSceneIndexObserver::DirtiedPrimEntries&
     if (not terminal) return;
     ResyncSceneIndex* resync = findResyncSceneIndex(terminal);
     if (not TF_VERIFY(resync, "No hdMoonray resync scene index feeds the render index")) return;
-    TF_VERIFY(not index.IsSyncAllInProgress());
+    if (not TF_VERIFY(not index.IsSyncAllInProgress())) return;
     resync->dirtyPrims(entries);
 }
 

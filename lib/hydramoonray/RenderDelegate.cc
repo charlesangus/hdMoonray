@@ -118,9 +118,11 @@ RenderDelegate::CommitResources(pxr::HdChangeTracker *tracker)
     if (not mCommittedResources) {
         mCommittedResources = true;
         std::lock_guard<std::mutex> lock(mPendingDirtyMutex);
-        mPendingRprimDirty.clear();
         mPendingAllRprimsDirty = 0;
-        mPendingSprimDirty.clear();
+        mPendingVisibilityDirty.clear();
+        mPendingSubdivisionDirty = false;
+        mPendingDoubleSidedDirty = false;
+        mPendingLightsDirty = false;
     }
 }
 
@@ -296,11 +298,20 @@ RenderDelegate::CreateRprim(pxr::TfToken const& typeId,
                             pxr::SdfPath const& rprimId)
 {
     if (typeId == pxr::HdPrimTypeTokens->mesh) {
-        return new Mesh(rprimId);
+        auto p = new Mesh(rprimId);
+        if (not rprimId.IsEmpty())
+            mMeshes.insert(p);
+        return p;
     } else if (typeId == pxr::HdPrimTypeTokens->basisCurves) {
-        return new BasisCurves(rprimId);
+        auto p = new BasisCurves(rprimId);
+        if (not rprimId.IsEmpty())
+            mCurvesAndPoints.insert(p);
+        return p;
     } else  if (typeId == pxr::HdPrimTypeTokens->points) {
-        return new Points(rprimId);
+        auto p = new Points(rprimId);
+        if (not rprimId.IsEmpty())
+            mCurvesAndPoints.insert(p);
+        return p;
     } else  if (typeId == pxr::HdPrimTypeTokens->volume) {
         auto p = new Volume(rprimId);
         if (not rprimId.IsEmpty())
@@ -322,6 +333,8 @@ RenderDelegate::DestroyRprim(pxr::HdRprim *rPrim)
 {
     mProcedurals.erase(rPrim);
     mVolumes.erase(rPrim);
+    mMeshes.erase(dynamic_cast<Mesh*>(rPrim));
+    mCurvesAndPoints.erase(rPrim);
 
     delete rPrim;
 }
@@ -739,8 +752,7 @@ void RenderDelegate::setDisableLighting(bool v)
         mDisableLighting = v;
         // dirty all the lights, which will cause them to call add/removeLight and
         // that will turn the default light on/off
-        for (auto& p : mLights)
-            markSprimDirty(p->GetId());
+        markLightsDirty();
     }
 }
 
@@ -750,7 +762,7 @@ void RenderDelegate::setPruneProcedural(const std::string& name, bool prune)
         if (prune) mPrunedProcedurals.insert(name);
         else mPrunedProcedurals.erase(name);
         for (auto& p : mProcedurals)
-            markRprimDirty(p->GetId(), pxr::HdChangeTracker::DirtyVisibility);
+            markRprimVisibilityDirty(p->GetId());
     }
 }
 
@@ -759,7 +771,7 @@ void RenderDelegate::setPruneVolume(bool v)
     if (v != mPruneVolume) {
         mPruneVolume = v;
         for (auto& p : mVolumes)
-            markRprimDirty(p->GetId(), pxr::HdChangeTracker::DirtyVisibility);
+            markRprimVisibilityDirty(p->GetId());
     }
 }
 
@@ -777,7 +789,7 @@ void RenderDelegate::setDoubleSided(bool v)
 {
     if (v != mDoubleSided) {
         mDoubleSided = v;
-        markAllRprimsDirty(pxr::HdChangeTracker::DirtyDoubleSided);
+        markDoubleSidedDirty();
     }
 }
 
@@ -785,7 +797,7 @@ void RenderDelegate::setForcePolygon(bool v)
 {
     if (v != mForcePolygon) {
         mForcePolygon = v;
-        markAllRprimsDirty(pxr::HdChangeTracker::DirtySubdivTags);
+        markSubdivisionMeshesDirty();
     }
 }
 
@@ -794,7 +806,7 @@ void RenderDelegate::setSubdivisionDicing(float meshResolution, float adaptiveEr
     if (meshResolution != mMeshResolution || adaptiveError != mAdaptiveError) {
         mMeshResolution = meshResolution;
         mAdaptiveError = adaptiveError;
-        markAllRprimsDirty(pxr::HdChangeTracker::DirtySubdivTags);
+        markSubdivisionMeshesDirty();
     }
 }
 
@@ -804,63 +816,100 @@ void RenderDelegate::markAllRprimsDirty(pxr::HdDirtyBits bits)
     mPendingAllRprimsDirty |= bits;
 }
 
-void RenderDelegate::markRprimDirty(const pxr::SdfPath& id, pxr::HdDirtyBits bits)
+void RenderDelegate::markRprimVisibilityDirty(const pxr::SdfPath& id)
 {
     std::lock_guard<std::mutex> lock(mPendingDirtyMutex);
-    mPendingRprimDirty[id] |= bits;
+    mPendingVisibilityDirty.insert(id);
 }
 
-void RenderDelegate::markSprimDirty(const pxr::SdfPath& id)
+void RenderDelegate::markLightsDirty()
 {
     std::lock_guard<std::mutex> lock(mPendingDirtyMutex);
-    mPendingSprimDirty.insert(id);
+    mPendingLightsDirty = true;
+}
+
+void RenderDelegate::markSubdivisionMeshesDirty()
+{
+    std::lock_guard<std::mutex> lock(mPendingDirtyMutex);
+    mPendingSubdivisionDirty = true;
+}
+
+void RenderDelegate::markDoubleSidedDirty()
+{
+    std::lock_guard<std::mutex> lock(mPendingDirtyMutex);
+    mPendingDoubleSidedDirty = true;
 }
 
 namespace {
 
-// The locators that dirty bits of an rprim of this type, or the whole prim
-// when some of the bits have none: double-sidedness has one only on meshes.
 pxr::HdDataSourceLocatorSet
 rprimLocators(const pxr::TfToken& primType, pxr::HdDirtyBits bits)
 {
     pxr::HdDataSourceLocatorSet locators;
     pxr::HdDirtyBitsTranslator::RprimDirtyBitsToLocatorSet(primType, bits, &locators);
-    const pxr::HdDirtyBits covered =
-        pxr::HdDirtyBitsTranslator::RprimLocatorSetToDirtyBits(primType, locators);
-    if (locators.IsEmpty() || (covered & bits) != bits) {
-        return pxr::HdDataSourceLocatorSet(pxr::HdDataSourceLocator::EmptyLocator());
-    }
     return locators;
 }
 
 }
 
+// Hydra inserts and removes prims only outside the render pass's execute, so
+// the prim sets are read here unlocked.
 bool RenderDelegate::sendPendingDirty(pxr::HdRenderIndex& index)
 {
-    std::map<pxr::SdfPath, pxr::HdDirtyBits> rprims;
-    std::set<pxr::SdfPath> sprims;
+    {
+        using namespace pxr;
+        if (not TF_VERIFY(not index.IsSyncAllInProgress())) return false;
+    }
+
+    pxr::HdDirtyBits allRprims;
+    std::set<pxr::SdfPath> visibility;
+    bool subdivision, doubleSided, lights;
     {
         std::lock_guard<std::mutex> lock(mPendingDirtyMutex);
-        rprims.swap(mPendingRprimDirty);
-        sprims.swap(mPendingSprimDirty);
-        if (mPendingAllRprimsDirty) {
-            for (const pxr::SdfPath& id : index.GetRprimIds())
-                rprims[id] |= mPendingAllRprimsDirty;
-            mPendingAllRprimsDirty = 0;
-        }
+        allRprims = mPendingAllRprimsDirty;
+        visibility.swap(mPendingVisibilityDirty);
+        subdivision = mPendingSubdivisionDirty;
+        doubleSided = mPendingDoubleSidedDirty;
+        lights = mPendingLightsDirty;
+        mPendingAllRprimsDirty = 0;
+        mPendingSubdivisionDirty = mPendingDoubleSidedDirty = mPendingLightsDirty = false;
     }
-    const pxr::HdSceneIndexBaseRefPtr terminal = index.GetTerminalSceneIndex();
-    if (not terminal) return false;
+
+    static const pxr::HdDataSourceLocatorSet wholePrim(pxr::HdDataSourceLocator::EmptyLocator());
+    static const pxr::HdDataSourceLocatorSet visibilityLocators =
+        rprimLocators(pxr::TfToken(), pxr::HdChangeTracker::DirtyVisibility);
+    static const pxr::HdDataSourceLocatorSet subdivisionLocators =
+        rprimLocators(pxr::HdPrimTypeTokens->mesh, pxr::HdChangeTracker::DirtySubdivTags);
+    static const pxr::HdDataSourceLocatorSet meshDoubleSidedLocators =
+        rprimLocators(pxr::HdPrimTypeTokens->mesh, pxr::HdChangeTracker::DirtyDoubleSided);
 
     pxr::HdSceneIndexObserver::DirtiedPrimEntries entries;
-    for (const auto& [id, bits] : rprims) {
-        if (not index.HasRprim(id)) continue;
-        entries.emplace_back(id, rprimLocators(terminal->GetPrim(id).primType, bits));
+    if (allRprims) {
+        const pxr::HdDataSourceLocatorSet locators = rprimLocators(pxr::TfToken(), allRprims);
+        for (const pxr::SdfPath& id : index.GetRprimIds())
+            entries.emplace_back(id, locators);
+    }
+    for (const pxr::SdfPath& id : visibility) {
+        if (index.HasRprim(id)) entries.emplace_back(id, visibilityLocators);
+    }
+    if (subdivision) {
+        for (const Mesh* p : mMeshes) {
+            if (p->hasSubdivisionScheme()) entries.emplace_back(p->GetId(), subdivisionLocators);
+        }
+    }
+    // only meshes have a locator for double-sidedness
+    if (doubleSided) {
+        for (const Mesh* p : mMeshes)
+            entries.emplace_back(p->GetId(), meshDoubleSidedLocators);
+        for (const pxr::HdRprim* p : mCurvesAndPoints)
+            entries.emplace_back(p->GetId(), wholePrim);
+        for (const pxr::HdRprim* p : mProcedurals)
+            entries.emplace_back(p->GetId(), wholePrim);
     }
     // lights only ever sync again whole
-    for (const pxr::SdfPath& id : sprims) {
-        if (terminal->GetPrim(id).primType.IsEmpty()) continue;
-        entries.emplace_back(id, pxr::HdDataSourceLocatorSet(pxr::HdDataSourceLocator::EmptyLocator()));
+    if (lights) {
+        for (const pxr::HdSprim* p : mLights)
+            entries.emplace_back(p->GetId(), wholePrim);
     }
     if (entries.empty()) return false;
     hdMoonray::dirtyPrims(index, entries);

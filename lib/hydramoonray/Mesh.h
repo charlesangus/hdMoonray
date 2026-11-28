@@ -31,6 +31,10 @@ public:
     // not threadsafe, use with caution
     scene_rdl2::rdl2::Geometry* geometryForMeshLight(RenderDelegate& renderDelegate);
 
+    // Whether the topology last synced has a subdivision scheme, so that the
+    // subdivision render settings apply to it. Read only outside rprim sync.
+    bool hasSubdivisionScheme() const { return mHasSubdivisionScheme; }
+
 protected:
     // Hydra overrides
     void _InitRepr(pxr::TfToken const &reprToken, pxr::HdDirtyBits *dirtyBits) override;
@@ -63,6 +67,7 @@ private:
     // MoonRay meshes have no hole attribute, so hole faces are removed from the
     // topology and from every per-face and per-face-vertex primvar.
     bool mHasHoles = false;
+    bool mHasSubdivisionScheme = false;
     std::vector<int> mFaceRemap;      // old face -> new face, -1 for a hole
     std::vector<int> mKeptFaces;      // old index of each surviving face
     std::vector<int> mKeptCorners;    // old face-vertex index of each surviving corner

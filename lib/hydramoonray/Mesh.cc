@@ -311,6 +311,7 @@ Mesh::syncSubdivScheme(const HdMeshTopology& topology,
     // resolution, adaptive_error and smooth normals
 
     TfToken subdScheme = topology.GetScheme();
+    mHasSubdivisionScheme = subdScheme != PxOsdOpenSubdivTokens->none;
     int rdlScheme = rdlSubdSchemeCatClark; // moonray default
     if (subdScheme == PxOsdOpenSubdivTokens->bilinear) rdlScheme = rdlSubdSchemeBilinear;
     geometry()->set(rdlAttrSubdScheme, rdlScheme);
