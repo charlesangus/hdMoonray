@@ -153,6 +153,13 @@ RenderPass::_Execute(const pxr::HdRenderPassStateSharedPtr& renderPassState,
         wsv.set(sv.sImageHeight, h);
     }
 
+    // Prims dirtied by render setting changes found since the last execute,
+    // most during SyncAll, sync on the next execute, which must come before
+    // the render reports convergence.
+    if (renderDelegate.sendPendingDirty(*GetRenderIndex())) {
+        mDeferIsConverged = false;
+    }
+
     const pxr::SdfPath& dicingPath = renderDelegate.getDicingCamera();
     scene_rdl2::rdl2::SceneObject* dicingCamera = nullptr;
     if (not dicingPath.IsEmpty()) {

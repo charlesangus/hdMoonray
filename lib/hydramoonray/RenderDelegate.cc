@@ -15,11 +15,12 @@
 #include "RenderBuffer.h"
 #include "Renderer.h"
 #include "RenderPass.h"
+#include "SceneIndices.h"
 #include "Volume.h"
 
 #include <pxr/imaging/hd/extComputation.h>
 #include <pxr/base/gf/vec2f.h>
-#include <pxr/base/tf/errorMark.h>
+#include <pxr/imaging/hd/dirtyBitsTranslator.h>
 #include <pxr/imaging/hd/sceneGlobalsSchema.h>
 #include <pxr/usdImaging/usdImaging/delegate.h>
 
@@ -111,7 +112,17 @@ RenderDelegate::~RenderDelegate()
 }
 
 void
-RenderDelegate::CommitResources(pxr::HdChangeTracker *tracker) {}
+RenderDelegate::CommitResources(pxr::HdChangeTracker *tracker)
+{
+    // every prim synced fresh in the first SyncAll, which this follows
+    if (not mCommittedResources) {
+        mCommittedResources = true;
+        std::lock_guard<std::mutex> lock(mPendingDirtyMutex);
+        mPendingRprimDirty.clear();
+        mPendingAllRprimsDirty = 0;
+        mPendingSprimDirty.clear();
+    }
+}
 
 #if PXR_VERSION >= 2108
 pxr::HdCommandDescriptors RenderDelegate::GetCommandDescriptors() const
@@ -264,10 +275,6 @@ RenderDelegate::CreateRenderPass(pxr::HdRenderIndex *renderIndex,
                                  pxr::HdRprimCollection const& collection)
 {
     mRenderIndex = renderIndex;
-    if (mDisableLighting) {
-        for (auto& p : mLights)
-            mRenderIndex->GetChangeTracker().MarkSprimDirty(p->GetId(), pxr::HdLight::DirtyBits::AllDirty);
-    }
     return pxr::HdRenderPassSharedPtr(new RenderPass(renderIndex, collection, this));
 }
 
@@ -733,8 +740,7 @@ void RenderDelegate::setDisableLighting(bool v)
         // dirty all the lights, which will cause them to call add/removeLight and
         // that will turn the default light on/off
         for (auto& p : mLights)
-            if (mRenderIndex)
-                mRenderIndex->GetChangeTracker().MarkSprimDirty(p->GetId(), pxr::HdLight::DirtyBits::AllDirty);
+            markSprimDirty(p->GetId());
     }
 }
 
@@ -743,12 +749,8 @@ void RenderDelegate::setPruneProcedural(const std::string& name, bool prune)
     if (prune != getPruneProcedural(name)) {
         if (prune) mPrunedProcedurals.insert(name);
         else mPrunedProcedurals.erase(name);
-        for (auto& p : mProcedurals){
-            if (mRenderIndex)
-                mRenderIndex->GetChangeTracker().MarkRprimDirty(
-                            p->GetId(),
-                            pxr::HdChangeTracker::DirtyVisibility);
-        }
+        for (auto& p : mProcedurals)
+            markRprimDirty(p->GetId(), pxr::HdChangeTracker::DirtyVisibility);
     }
 }
 
@@ -756,12 +758,8 @@ void RenderDelegate::setPruneVolume(bool v)
 {
     if (v != mPruneVolume) {
         mPruneVolume = v;
-        for (auto& p : mVolumes){
-            if (mRenderIndex)
-                mRenderIndex->GetChangeTracker().MarkRprimDirty(
-                            p->GetId(),
-                            pxr::HdChangeTracker::DirtyVisibility);
-        }
+        for (auto& p : mVolumes)
+            markRprimDirty(p->GetId(), pxr::HdChangeTracker::DirtyVisibility);
     }
 }
 
@@ -802,11 +800,71 @@ void RenderDelegate::setSubdivisionDicing(float meshResolution, float adaptiveEr
 
 void RenderDelegate::markAllRprimsDirty(pxr::HdDirtyBits bits)
 {
-    if (mRenderIndex) {
-        pxr::TfErrorMark mark;
-        mRenderIndex->GetChangeTracker().MarkAllRprimsDirty(bits);
-        mark.Clear();
+    std::lock_guard<std::mutex> lock(mPendingDirtyMutex);
+    mPendingAllRprimsDirty |= bits;
+}
+
+void RenderDelegate::markRprimDirty(const pxr::SdfPath& id, pxr::HdDirtyBits bits)
+{
+    std::lock_guard<std::mutex> lock(mPendingDirtyMutex);
+    mPendingRprimDirty[id] |= bits;
+}
+
+void RenderDelegate::markSprimDirty(const pxr::SdfPath& id)
+{
+    std::lock_guard<std::mutex> lock(mPendingDirtyMutex);
+    mPendingSprimDirty.insert(id);
+}
+
+namespace {
+
+// The locators that dirty bits of an rprim of this type, or the whole prim
+// when some of the bits have none: double-sidedness has one only on meshes.
+pxr::HdDataSourceLocatorSet
+rprimLocators(const pxr::TfToken& primType, pxr::HdDirtyBits bits)
+{
+    pxr::HdDataSourceLocatorSet locators;
+    pxr::HdDirtyBitsTranslator::RprimDirtyBitsToLocatorSet(primType, bits, &locators);
+    const pxr::HdDirtyBits covered =
+        pxr::HdDirtyBitsTranslator::RprimLocatorSetToDirtyBits(primType, locators);
+    if (locators.IsEmpty() || (covered & bits) != bits) {
+        return pxr::HdDataSourceLocatorSet(pxr::HdDataSourceLocator::EmptyLocator());
     }
+    return locators;
+}
+
+}
+
+bool RenderDelegate::sendPendingDirty(pxr::HdRenderIndex& index)
+{
+    std::map<pxr::SdfPath, pxr::HdDirtyBits> rprims;
+    std::set<pxr::SdfPath> sprims;
+    {
+        std::lock_guard<std::mutex> lock(mPendingDirtyMutex);
+        rprims.swap(mPendingRprimDirty);
+        sprims.swap(mPendingSprimDirty);
+        if (mPendingAllRprimsDirty) {
+            for (const pxr::SdfPath& id : index.GetRprimIds())
+                rprims[id] |= mPendingAllRprimsDirty;
+            mPendingAllRprimsDirty = 0;
+        }
+    }
+    const pxr::HdSceneIndexBaseRefPtr terminal = index.GetTerminalSceneIndex();
+    if (not terminal) return false;
+
+    pxr::HdSceneIndexObserver::DirtiedPrimEntries entries;
+    for (const auto& [id, bits] : rprims) {
+        if (not index.HasRprim(id)) continue;
+        entries.emplace_back(id, rprimLocators(terminal->GetPrim(id).primType, bits));
+    }
+    // lights only ever sync again whole
+    for (const pxr::SdfPath& id : sprims) {
+        if (terminal->GetPrim(id).primType.IsEmpty()) continue;
+        entries.emplace_back(id, pxr::HdDataSourceLocatorSet(pxr::HdDataSourceLocator::EmptyLocator()));
+    }
+    if (entries.empty()) return false;
+    hdMoonray::dirtyPrims(index, entries);
+    return true;
 }
 
 std::optional<pxr::GfVec2f>

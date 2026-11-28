@@ -51,10 +51,6 @@ Volume::syncAttributes(HdSceneDelegate* sceneDelegate,
     static const TfToken velocityToken("velocity");
     
     auto fields(sceneDelegate->GetVolumeFieldDescriptors(GetId()));
-    mFieldIds.clear();
-    for (auto& desc: fields) {
-        mFieldIds.push_back(desc.fieldId);
-    }
     const std::string* filePath = nullptr;
     for (auto& desc: fields) {
         const OpenVdbAsset* const field =
@@ -92,12 +88,6 @@ Volume::syncAttributes(HdSceneDelegate* sceneDelegate,
    
 }
 
-bool
-Volume::usesField(const SdfPath& fieldId) const
-{
-    return std::find(mFieldIds.begin(), mFieldIds.end(), fieldId) != mFieldIds.end();
-}
-
 void
 Volume::Sync(HdSceneDelegate* sceneDelegate,
              HdRenderParam*   renderParam,
@@ -127,10 +117,6 @@ OpenVdbAsset::Sync(HdSceneDelegate *sceneDelegate,
     hdmLogSyncStart("OpenVdbAsset", id, dirtyBits);
 
     if (*dirtyBits & DirtyParams) {
-        const std::string oldFilePath = mFilePath;
-        const TfToken oldName = mName;
-        const int oldIndex = mIndex;
-
         // An unauthored attribute still yields a typed (default) value, so an empty or
         // mistyped VtValue means the delegate has no data for the key; checked Gets on
         // it raise coding errors, so the previous value is kept instead. fieldIndex is
@@ -148,18 +134,6 @@ OpenVdbAsset::Sync(HdSceneDelegate *sceneDelegate,
         }
         v = sceneDelegate->Get(id, fieldIndexToken);
         mIndex = v.IsHolding<int>() ? v.UncheckedGet<int>() : -1;
-
-        // Nothing marks a volume dirty when only its field changes (Storm adds that
-        // dependency with a scene index of its own), and the volume's model is only
-        // rewritten when the volume syncs, so a time-sampled filePath would never advance.
-        if (mFilePath != oldFilePath || mName != oldName || mIndex != oldIndex) {
-            HdChangeTracker& tracker = sceneDelegate->GetRenderIndex().GetChangeTracker();
-            for (HdRprim* rprim : RenderDelegate::get(renderParam).volumes()) {
-                if (static_cast<const Volume*>(rprim)->usesField(id)) {
-                    tracker.MarkRprimDirty(rprim->GetId(), HdChangeTracker::DirtyVolumeField);
-                }
-            }
-        }
     }
     *dirtyBits = Clean;
     hdmLogSyncEnd(id);

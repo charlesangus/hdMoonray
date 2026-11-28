@@ -4,8 +4,10 @@
 #include "RndrRenderer.h"
 #include <hydramoonray/NullRenderer.h>
 #include <hydramoonray/RenderDelegate.h>
+#include <hydramoonray/SceneIndices.h>
 #include <pxr/imaging/hd/rendererPlugin.h>
 #include <pxr/imaging/hd/rendererPluginRegistry.h>
+#include <pxr/imaging/hd/sceneIndexPlugin.h>
 
 #include <iostream>
 
@@ -65,6 +67,12 @@ private:
 TF_REGISTRY_FUNCTION(TfType)
 {
     pxr::HdRendererPluginRegistry::Define<HdMoonrayRendererDebugPlugin>();
+}
+
+// for the display name in plugInfo.json
+TF_REGISTRY_FUNCTION(HdSceneIndexPlugin)
+{
+    hdMoonray::registerSceneIndices("Moonray (debug)");
 }
 
 PXR_NAMESPACE_CLOSE_SCOPE

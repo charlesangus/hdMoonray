@@ -9,8 +9,10 @@
 #include <pxr/imaging/hd/renderDelegate.h>
 #include <pxr/usdImaging/usdImaging/delegate.h>
 
+#include <map>
 #include <mutex>
 #include <optional>
+#include <set>
 
 namespace scene_rdl2 {namespace rdl2 {
 class Camera;
@@ -301,7 +303,6 @@ public:
     void setPruneProcedural(const std::string& rdlName, bool prune);
     bool getPruneVolume() const {return mPruneVolume;}
     void setPruneVolume(bool v);
-    const std::set<pxr::HdRprim*>& volumes() const { return mVolumes; }
     void setForcePolygon(bool v);
     void setIsHoudini(bool v) { mIsHoudini = v; }
     void setDisableRender(bool v) {mDisableRender = v;}
@@ -311,7 +312,17 @@ public:
 
     const RenderSettings& renderSettings() const { return mRenderSettings; }
 
+    // Under a scene index the change tracker does not let a render delegate
+    // dirty prims, and a scene index may not send notices during SyncAll, when
+    // most of these changes are found. So these only queue the prims, and
+    // sendPendingDirty() dirties them from the render pass's execute.
     void markAllRprimsDirty(pxr::HdDirtyBits bits);
+    void markRprimDirty(const pxr::SdfPath& id, pxr::HdDirtyBits bits);
+    void markSprimDirty(const pxr::SdfPath& id);
+
+    // Sends the queued prims' dirtying to the render index, outside SyncAll, and
+    // returns true when there was some, so that they sync on the next execute.
+    bool sendPendingDirty(pxr::HdRenderIndex& index);
 
     void setSceneDelegate(pxr::HdSceneDelegate*);
     pxr::UsdImagingDelegate* usdImagingDelegate() const { return mUsdImagingDelegate; }
@@ -325,7 +336,7 @@ public:
     // Called by the render pass's sync, after sprims and before rprims: takes
     // the window from the scene's primary camera, or from the camera last
     // rendered through when there is none, and marks the sampled rprim data
-    // dirty when it changed so rprims sync once over the new window.
+    // dirty when it changed so rprims sync again over the new window.
     void syncMotionWindow();
 
     // Called by the render pass with the interval its camera renders over. Returns
@@ -401,6 +412,12 @@ private:
     std::set<pxr::HdRprim*> mProcedurals;
     std::set<pxr::HdRprim*> mVolumes;
     void setDefaultLight(bool);
+
+    std::mutex mPendingDirtyMutex;
+    std::map<pxr::SdfPath, pxr::HdDirtyBits> mPendingRprimDirty;
+    pxr::HdDirtyBits mPendingAllRprimsDirty = 0;
+    std::set<pxr::SdfPath> mPendingSprimDirty;
+    bool mCommittedResources = false;
 
     pxr::UsdImagingDelegate* mUsdImagingDelegate = nullptr;
 
