@@ -139,9 +139,12 @@ GeometryMixin::syncAttributes(HdSceneDelegate* sceneDelegate,
     // side_type can be overridden by a primvar, so we have to check this hasn't happened
     if (HdChangeTracker::IsDoubleSidedDirty(*dirtyBits, id)) {
         if (!isPrimvarUsed(primvarMoonraySideType)) {
-            int side_type = 1; // force single-sided
-            if (renderDelegate.isDoubleSided() || sceneDelegate->GetDoubleSided(id)) {
-                side_type = 0; // force two-sided
+            // USD doubleSided=false (the schema default) would make MoonRay cull the
+            // back of every unflagged mesh for all ray types, including refraction
+            // exits, so single-sided culling is opt-in.
+            int side_type = 0; // two-sided
+            if (renderDelegate.getCullBackfaces() && !sceneDelegate->GetDoubleSided(id)) {
+                side_type = 1; // single-sided
             }
             mGeometry->set(mGeometry->sSideTypeKey, side_type);
         }

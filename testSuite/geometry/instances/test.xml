@@ -6,7 +6,7 @@
     <commands>
       <command>
         <executable>hd_render</executable>
-        <args>-in ${shot_dir}/instances.usd -out ${result} ${args} -res ${res} -set doubleSided 0</args>
+        <args>-in ${shot_dir}/instances.usd -out ${result} ${args} -res ${res} -set cullBackfaces 1</args>
       </command>
       <command>
 	<executable>${oiiotool_path}oiiotool</executable>

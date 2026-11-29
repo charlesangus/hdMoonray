@@ -22,7 +22,7 @@ TF_DEFINE_PRIVATE_TOKENS(Tokens,
     (logLevel)
     (rdlOutput)
     (disableLighting)
-    (doubleSided)
+    (cullBackfaces)
     (decodeNormals)
     (enableMotionBlur)
     (pruneWillow)
@@ -52,8 +52,8 @@ RenderSettings::addDescriptors(HdRenderSettingDescriptorList& descriptorList) co
         { "Show Info Messages",   Tokens->info,                VtValue(getEnv("HDMOONRAY_INFO", false)) },
         { "Rdla output",          Tokens->rdlOutput,           VtValue(getEnv("HDMOONRAY_RDLA_OUTPUT","")) },
         { "Disable Lighting",     Tokens->disableLighting,     VtValue(getEnv("HDMOONRAY_DISABLE_LIGHTING", false)) },
-        { "DoubleSided",          Tokens->doubleSided,         VtValue(getEnv("HDMOONRAY_DOUBLESIDED", false)) },
-        { "Decode Normals",       Tokens->decodeNormals,       VtValue(getEnv("HDMOONRAY_DOUBLESIDED", false)) },
+        { "Cull Backfaces",       Tokens->cullBackfaces,       VtValue(getEnv("HDMOONRAY_CULL_BACKFACES", false)) },
+        { "Decode Normals",       Tokens->decodeNormals,       VtValue(getEnv("HDMOONRAY_DECODE_NORMALS", false)) },
         { "Enable Motion Blur",   Tokens->enableMotionBlur,    VtValue(getEnv("HDMOONRAY_ENABLE_MOTION_BLUR", true)) },
         { "Prune Willow",         Tokens->pruneWillow,         VtValue(getEnv("HDMOONRAY_PRUNE_WILLOW", false)) },
         { "Prune FurDeform",      Tokens->pruneFurDeform,      VtValue(getEnv("HDMOONRAY_PRUNE_FURDEFORM", false)) },
@@ -131,7 +131,7 @@ void RenderSettings::apply()
     }
     mDelegate.setRdlOutput(get<std::string>(Tokens->rdlOutput));
     mDelegate.setDisableLighting(get<bool>(Tokens->disableLighting));
-    mDelegate.setDoubleSided(get<bool>(Tokens->doubleSided));
+    mDelegate.setCullBackfaces(get<bool>(Tokens->cullBackfaces));
     mDelegate.setDecodeNormals(get<bool>(Tokens->decodeNormals));
     mDelegate.setEnableMotionBlur(get<bool>(Tokens->enableMotionBlur));
     mDelegate.setPruneProcedural("WillowGeometry_v3", get<bool>(Tokens->pruneWillow));

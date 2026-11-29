@@ -277,8 +277,8 @@ public:
     bool isHoudini() const { return mIsHoudini; }
     bool getDisableLighting() const { return mDisableLighting; }
     void setDisableLighting(bool v);
-    bool isDoubleSided() const { return mDoubleSided; }
-    void setDoubleSided(bool v);
+    bool getCullBackfaces() const { return mCullBackfaces; }
+    void setCullBackfaces(bool v);
     bool getDecodeNormals() const { return mDecodeNormals; }
     bool getDecodeNormalsChanged() const { return mDecodeNormalsChanged; }
     void setDecodeNormals(bool v);
@@ -328,7 +328,7 @@ private:
     pxr::HdRenderSettingDescriptorList mRenderSettingDescriptors;
 
     bool mDisableLighting = false;
-    bool mDoubleSided = true;
+    bool mCullBackfaces = false;
     bool mDecodeNormals = false;
     bool mDecodeNormalsChanged = false;
     bool mEnableMotionBlur = false;

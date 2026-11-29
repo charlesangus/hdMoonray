@@ -774,10 +774,10 @@ void RenderDelegate::setDecodeNormals(bool v)
     }
 }
 
-void RenderDelegate::setDoubleSided(bool v)
+void RenderDelegate::setCullBackfaces(bool v)
 {
-    if (v != mDoubleSided) {
-        mDoubleSided = v;
+    if (v != mCullBackfaces) {
+        mCullBackfaces = v;
         markAllRprimsDirty(pxr::HdChangeTracker::DirtyDoubleSided);
     }
 }

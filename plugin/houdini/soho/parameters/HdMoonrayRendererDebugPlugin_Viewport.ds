@@ -283,12 +283,12 @@
     }
 
     parm {
-        name        "doubleSided"
-        label       "DoubleSided"
+        name        "cullBackfaces"
+        label       "Cull Backfaces"
         type        toggle
         size        1
-        default     { 1 }
-        help        "Force all geometry to be double-sided unless moonray:side_type is 1"
+        default     { 0 }
+        help        "Render geometry not authored doubleSided as single-sided, unless moonray:side_type is set"
         parmtag     { "uiscope" "viewport" }
     }
 
