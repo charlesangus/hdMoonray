@@ -5,8 +5,14 @@
 
 #include "RenderSettings.h"
 
+#include <pxr/base/gf/vec2f.h>
 #include <pxr/imaging/hd/renderDelegate.h>
 #include <pxr/usdImaging/usdImaging/delegate.h>
+
+#include <map>
+#include <mutex>
+#include <optional>
+#include <set>
 
 namespace scene_rdl2 {namespace rdl2 {
 class Camera;
@@ -23,6 +29,7 @@ class VolumeShader;
 
 namespace hdMoonray {
 
+class Mesh;
 class Renderer;
 
 /// This is the object created by RendererPlugin that implements all
@@ -306,10 +313,44 @@ public:
 
     const RenderSettings& renderSettings() const { return mRenderSettings; }
 
+    // Under a scene index the change tracker does not let a render delegate
+    // dirty prims, and a scene index may not send notices during SyncAll, when
+    // most of these changes are found. So these only queue the prims, and
+    // sendPendingDirty() dirties them from the render pass's execute.
+    // markAllRprimsDirty() takes only bits whose locators are the same for
+    // every prim type.
     void markAllRprimsDirty(pxr::HdDirtyBits bits);
+    void markRprimVisibilityDirty(const pxr::SdfPath& id);
+    void markLightsDirty();
+
+    // Sends the queued prims' dirtying to the render index, outside SyncAll, and
+    // returns true when there was some, so that they sync on the next execute.
+    bool sendPendingDirty(pxr::HdRenderIndex& index);
 
     void setSceneDelegate(pxr::HdSceneDelegate*);
     pxr::UsdImagingDelegate* usdImagingDelegate() const { return mUsdImagingDelegate; }
+
+    // Frame-relative [open, close] interval that rprims sample transforms and
+    // primvars over; [0, 0] for a closed shutter. Empty with a
+    // UsdImagingDelegate, whose own sampling interval applies. Only the render
+    // pass changes it, never while rprims sync, so rprims read it unlocked.
+    std::optional<pxr::GfVec2f> motionSampleWindow() const;
+
+    // Called by the render pass's sync, after sprims and before rprims: takes
+    // the window from the scene's primary camera, or from the camera last
+    // rendered through when there is none, and marks the sampled rprim data
+    // dirty when it changed, so rprims resync over the new window on the next
+    // execute.
+    void syncMotionWindow();
+
+    // Called by the render pass with the interval its camera renders over. Returns
+    // true, after marking the sampled rprim data dirty, when rprims were sampled
+    // over a different interval and must resync on the next execute.
+    bool resampleMotionIfWindowChanged(const pxr::SdfPath& cameraId, const pxr::GfVec2f& window);
+
+    // Frames per second from the stage's time codes per second, used to scale
+    // per-second velocities; empty when the scene does not publish it.
+    std::optional<double> sceneTimeCodesPerSecond() const;
 
 private:
     RenderDelegate(const RenderDelegate &)             = delete;
@@ -374,9 +415,32 @@ private:
     std::set<pxr::HdSprim*> mLights;
     std::set<pxr::HdRprim*> mProcedurals;
     std::set<pxr::HdRprim*> mVolumes;
+    std::set<Mesh*> mMeshes;
+    std::set<pxr::HdRprim*> mCurvesAndPoints;
     void setDefaultLight(bool);
 
+    // Subdivision settings resync only meshes with a subdivision scheme, and
+    // double-sidedness every prim but volumes, which have no surface.
+    void markSubdivisionMeshesDirty();
+    void markDoubleSidedDirty();
+
+    std::mutex mPendingDirtyMutex;
+    pxr::HdDirtyBits mPendingAllRprimsDirty = 0;
+    std::set<pxr::SdfPath> mPendingVisibilityDirty;
+    bool mPendingSubdivisionDirty = false;
+    bool mPendingDoubleSidedDirty = false;
+    bool mPendingLightsDirty = false;
+    bool mCommittedResources = false;
+
     pxr::UsdImagingDelegate* mUsdImagingDelegate = nullptr;
+
+    pxr::GfVec2f shutterWindow(const pxr::SdfPath& cameraId) const;
+    bool setMotionWindow(const pxr::GfVec2f& window);
+
+    pxr::SdfPath mMotionCameraId;
+    pxr::SdfPath mPrimaryCameraId;
+    bool mFollowPrimaryCamera = true;
+    pxr::GfVec2f mMotionWindow{0.0f, 0.0f};
 };
 
 // Same as scene_rdl2::rdl2:::SceneObject::UpdateGuard but also stops the renderer

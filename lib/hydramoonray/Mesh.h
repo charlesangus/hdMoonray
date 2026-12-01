@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <set>
 #include "GeometryMixin.h"
 #include <pxr/imaging/hd/mesh.h>
 
@@ -30,6 +31,10 @@ public:
     // not threadsafe, use with caution
     scene_rdl2::rdl2::Geometry* geometryForMeshLight(RenderDelegate& renderDelegate);
 
+    // Whether the topology last synced has a subdivision scheme, so that the
+    // subdivision render settings apply to it. Read only outside rprim sync.
+    bool hasSubdivisionScheme() const { return mHasSubdivisionScheme; }
+
 protected:
     // Hydra overrides
     void _InitRepr(pxr::TfToken const &reprToken, pxr::HdDirtyBits *dirtyBits) override;
@@ -52,6 +57,21 @@ private:
                         const pxr::TfToken& reprToken);
     void syncSubdivTags(const pxr::PxOsdSubdivTags& tags);
     void syncCryptomatteUserData(RenderDelegate& renderDelegate);
+    // Returns true when the set of dropped faces changed.
+    bool updateHoles(const pxr::HdMeshTopology& topology);
+    // Returns true when out replaces value: the primvar without its hole
+    // entries, or empty when it cannot be remapped.
+    bool dropHoleEntries(const pxr::TfToken& name, const pxr::VtValue& value,
+                         const pxr::HdInterpolation& interp, pxr::VtValue& out);
+
+    // MoonRay meshes have no hole attribute, so hole faces are removed from the
+    // topology and from every per-face and per-face-vertex primvar.
+    bool mHasHoles = false;
+    bool mHasSubdivisionScheme = false;
+    std::vector<int> mFaceRemap;      // old face -> new face, -1 for a hole
+    std::vector<int> mKeptFaces;      // old index of each surviving face
+    std::vector<int> mKeptCorners;    // old face-vertex index of each surviving corner
+    std::set<pxr::TfToken> mHoleRemapWarned;
 };
 
 }

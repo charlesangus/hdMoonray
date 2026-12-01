@@ -31,6 +31,7 @@ target_sources(${component}
         RenderDelegate.cc
         RenderPass.cc
         RenderSettings.cc
+        SceneIndices.cc
         ValueConverter.cc
         Volume.cc
 )
@@ -56,6 +57,7 @@ set_property(TARGET ${component}
         Renderer.h
         RenderPass.h
         RenderSettings.h
+        SceneIndices.h
         Utils.h
         ValueConverter.h
         Volume.h
