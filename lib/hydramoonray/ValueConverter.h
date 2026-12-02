@@ -15,6 +15,7 @@
 #include <pxr/base/gf/matrix4d.h>
 
 #include <pxr/base/vt/value.h>
+#include <string>
 #include <pxr/base/vt/array.h>
 
 #include <scene_rdl2/scene/rdl2/SceneObject.h>
@@ -25,6 +26,9 @@ namespace hdMoonray { namespace ValueConverter {
 
 // copy usd attribute to scene_rdl2 attribute
 void setAttribute(SceneObject* sceneObj, const Attribute*, const pxr::VtValue& val);
+
+// As above, but returns false with the reason in rejection instead of logging it.
+bool setAttribute(SceneObject* sceneObj, const Attribute*, const pxr::VtValue& val, std::string* rejection);
 //void setAttribute(SceneObject* sceneObj, const std::string& name, const pxr::VtValue& val);
 
 // reset the attribute to default
@@ -32,7 +36,8 @@ void setDefault(SceneObject* sceneObj, const Attribute*);
 //void setDefault(SceneObject* sceneObj, const std::string& name);
 
 // set a binding on an attribute (also sets value to unit)
-void setBinding(SceneObject* sceneObject, const Attribute*,SceneObject* binding);
+// Binds the map to the attribute, at a unit value; false, changing nothing, if it cannot take one.
+bool setBinding(SceneObject* sceneObject, const Attribute*,SceneObject* binding);
 
 }}
 

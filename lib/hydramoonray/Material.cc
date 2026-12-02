@@ -24,6 +24,9 @@
 #include <scene_rdl2/scene/rdl2/VolumeShader.h>
 
 #include <scene_rdl2/render/logging/logging.h>
+#include <scene_rdl2/common/except/exceptions.h>
+
+#include <algorithm>
 #include <iostream>
 
 using namespace scene_rdl2::rdl2;
@@ -101,28 +104,51 @@ dumpMaterialNetworkMap(const pxr::HdMaterialNetworkMap& networkmap)
     std::cout << "=========================" << std::endl;
 }
 
+namespace {
+
+// Records what a material could not take, or logs it as an error when nothing records it.
+void
+reject(std::vector<std::string>* rejections, const std::string& what)
+{
+    if (not rejections) {
+        Logger::error(what);
+        return;
+    }
+    // Reported to the application with the material instead.
+    Logger::info(what);
+    if (std::find(rejections->begin(), rejections->end(), what) == rejections->end()) {
+        rejections->push_back(what);
+    }
+}
+
+}
+
 SceneObject*
 getCoordSysBinding(
     hdMoonray::RenderDelegate& renderDelegate,
     pxr::HdSceneDelegate *sceneDelegate,
     const pxr::HdMaterialNode& node, pxr::TfToken key,
-    const pxr::HdRprim* geom
+    const pxr::HdRprim* geom,
+    std::vector<std::string>* rejections
 ) {
     auto valIt = node.parameters.find(key);
     if (valIt != node.parameters.end()) {
         const pxr::VtValue& val = valIt->second;
-        if (val.IsHolding<pxr::TfToken>()) {
-            pxr::TfToken coordSysName = val.UncheckedGet<pxr::TfToken>();
+        if (val.IsHolding<pxr::TfToken>() || val.IsHolding<std::string>()) {
+            const pxr::TfToken coordSysName = val.IsHolding<pxr::TfToken>() ?
+                val.UncheckedGet<pxr::TfToken>() : pxr::TfToken(val.UncheckedGet<std::string>());
             // empty token is used to specify a nullptr SceneObject*
             if (coordSysName.IsEmpty()) return nullptr;
             scene_rdl2::rdl2::SceneObject* sceneObject =
                 hdMoonray::CoordSys::getBinding(sceneDelegate, renderDelegate, geom->GetId(), coordSysName);
             if (not sceneObject) {
-                Logger::error(node.path, ".", key, ": failed to find binding for coordSys ", coordSysName);
+                reject(rejections, node.path.GetName() + "." + key.GetString() + ": no coordinate system named " +
+                       coordSysName.GetString() + " is bound to " + geom->GetId().GetString());
             }
             return sceneObject;
         } else {
-            Logger::error(node.path, ".", key, ": invalid type '",val.GetTypeName(), "', should be 'token'");
+            reject(rejections, node.path.GetName() + "." + key.GetString() + ": a coordinate system is named by a token, not a " +
+                   val.GetTypeName());
         }
     } else if (key == projectorToken) {
         // fix sq9010 s2 and other shots where Mpaint assets are missing the coordSys binding
@@ -140,33 +166,57 @@ makeMoonrayShader(
     pxr::HdSceneDelegate *sceneDelegate,
     const pxr::HdMaterialNode& node,
     const std::string& nodeName,
-    const pxr::HdRprim* geom
+    const pxr::HdRprim* geom,
+    std::vector<std::string>* rejections
 ) {
-    SceneObject* shaderObj = renderDelegate.createSceneObject(node.identifier.GetString(), nodeName);
-    if (shaderObj) {
-        try {
-            SceneObject::UpdateGuard guard(shaderObj);
-            const SceneClass& sceneClass = shaderObj->getSceneClass();
-            for (auto it = sceneClass.beginAttributes(); it != sceneClass.endAttributes(); ++it) {
-                const Attribute* attribute = *it;
-                const std::string& attrName = attribute->getName();
-                if (geom!=nullptr && attribute->getType() == scene_rdl2::rdl2::TYPE_SCENE_OBJECT) {
-                    SceneObject* binding = getCoordSysBinding(
-                        renderDelegate, sceneDelegate, node, pxr::TfToken(attrName), geom);
-                    shaderObj->set(AttributeKey<SceneObject*>(*attribute), binding);
-                } else {
-                    auto valIt = node.parameters.find(pxr::TfToken(attrName));
-                    if (valIt != node.parameters.end()) {
-                        hdMoonray::ValueConverter::setAttribute(shaderObj, attribute, valIt->second);
-                    } else {
-                        hdMoonray::ValueConverter::setDefault(shaderObj, attribute);
+    std::string failure;
+    SceneObject* shaderObj = renderDelegate.createSceneObject(
+        node.identifier.GetString(), nodeName, rejections ? &failure : nullptr);
+    if (not shaderObj) {
+        if (rejections) {
+            reject(rejections, node.path.GetName() + ": MoonRay has no shader " + node.identifier.GetString() +
+                   (failure.empty() ? std::string() : " (" + failure + ")"));
+        }
+        return nullptr;
+    }
+    try {
+        SceneObject::UpdateGuard guard(shaderObj);
+        const SceneClass& sceneClass = shaderObj->getSceneClass();
+        for (auto it = sceneClass.beginAttributes(); it != sceneClass.endAttributes(); ++it) {
+            const Attribute* attribute = *it;
+            const std::string& attrName = attribute->getName();
+            if (geom!=nullptr && attribute->getType() == scene_rdl2::rdl2::TYPE_SCENE_OBJECT) {
+                SceneObject* binding = getCoordSysBinding(
+                    renderDelegate, sceneDelegate, node, pxr::TfToken(attrName), geom, rejections);
+                shaderObj->set(AttributeKey<SceneObject*>(*attribute), binding);
+            } else {
+                auto valIt = node.parameters.find(pxr::TfToken(attrName));
+                if (valIt != node.parameters.end()) {
+                    std::string why;
+                    if (not hdMoonray::ValueConverter::setAttribute(shaderObj, attribute, valIt->second, &why)) {
+                        reject(rejections, node.path.GetName() + "." + attrName + ": " + why);
                     }
+                } else {
+                    hdMoonray::ValueConverter::setDefault(shaderObj, attribute);
                 }
             }
-        } catch (const std::exception& e) {
-            Logger::error(node.path, ": ", e.what());
-            return nullptr;
         }
+        // A parameter the shader has no attribute for would otherwise be dropped without a word.
+        // Namespaced ones, such as a texture's colorSpace:file, are Hydra's metadata, not inputs.
+        for (const auto& parameter : node.parameters) {
+            const std::string& name = parameter.first.GetString();
+            if (name.find(':') != std::string::npos) {
+                continue;
+            }
+            try {
+                sceneClass.getAttribute(name);
+            } catch (const scene_rdl2::except::KeyError&) {
+                reject(rejections, node.path.GetName() + "." + name + ": " + node.identifier.GetString() + " has no such attribute");
+            }
+        }
+    } catch (const std::exception& e) {
+        reject(rejections, node.path.GetName() + ": " + e.what());
+        return nullptr;
     }
     return shaderObj;
 }
@@ -225,6 +275,25 @@ Material::updateTerminal(pxr::TfToken terminalName,
                          pxr::HdSceneDelegate *sceneDelegate,
                          const pxr::HdRprim* geom)
 {
+    std::vector<std::string> rejections;
+    scene_rdl2::rdl2::SceneObject* terminal =
+        buildTerminal(terminalName, renderDelegate, sceneDelegate, geom, &rejections);
+    mRejections[terminalName] = rejections;
+    std::vector<std::string> all;
+    for (const auto& lost : mRejections) {
+        all.insert(all.end(), lost.second.begin(), lost.second.end());
+    }
+    renderDelegate.setMaterialRejections(GetId(), all);
+    return terminal;
+}
+
+scene_rdl2::rdl2::SceneObject*
+Material::buildTerminal(pxr::TfToken terminalName,
+                        RenderDelegate& renderDelegate,
+                        pxr::HdSceneDelegate *sceneDelegate,
+                        const pxr::HdRprim* geom,
+                        std::vector<std::string>* rejections)
+{
     if (not isEnabled()) {
         return nullptr;
     }
@@ -238,6 +307,9 @@ Material::updateTerminal(pxr::TfToken terminalName,
     // dumpMaterialNetworkMap(networkmap);
 
     const pxr::HdMaterialNetwork& network = i->second;
+    if (network.nodes.empty()) {
+        return nullptr;
+    }
 
     // Get a mapping of nodes to their output channels.
     // When creating the nodes below, create one node
@@ -251,29 +323,19 @@ Material::updateTerminal(pxr::TfToken terminalName,
         // Find the input node
         for (const pxr::HdMaterialNode& node : network.nodes) {
             if (node.path == rel.inputId) {
-                // Search for node.path string in map
-                auto it = nodeChannelMap.find(node.path.GetString());
-                if (it == nodeChannelMap.end()) {
-                    // Not found. Create channel set with input name as channel
-                    std::set<std::string> channelSet = { inputChannel };
-                    std::pair<std::string, std::set<std::string>> entry = { node.path.GetString(), channelSet };
-                    nodeChannelMap.insert(entry);
-                } else {
-                    // Found.  Insert channel name into channelSet
-                    it->second.insert(inputChannel);
-                }
+                nodeChannelMap[node.path.GetString()].insert(inputChannel);
             }
         }
     }
 
-    // Create the nodes
+    // Create the nodes. Hydra lists the terminal's node last, after everything upstream of it.
     scene_rdl2::rdl2::SceneObject* last = nullptr;
     for (const pxr::HdMaterialNode& node : network.nodes) {
         scene_rdl2::rdl2::SceneObject* next = nullptr;
         // Don't create UsdUVTexture nodes if their file name parameter is empty
         if (node.identifier == "UsdUVTexture") {
             auto valIt = node.parameters.find(pxr::TfToken("file"));
-            if (valIt != node.parameters.end()) {
+            if (valIt != node.parameters.end() && valIt->second.IsHolding<pxr::SdfAssetPath>()) {
                 if (valIt->second.UncheckedGet<pxr::SdfAssetPath>().GetResolvedPath().empty()) {
                     continue;
                 }
@@ -298,7 +360,8 @@ Material::updateTerminal(pxr::TfToken terminalName,
                                          sceneDelegate,
                                          node,
                                          nodeName,
-                                         geom);
+                                         geom,
+                                         rejections);
             }
         } else {
             // If the node isn't in the nodeChannelMap (i.e. materials)
@@ -307,16 +370,18 @@ Material::updateTerminal(pxr::TfToken terminalName,
                                      sceneDelegate,
                                      node,
                                      moonrayNodeName,
-                                     geom);
+                                     geom,
+                                     rejections);
         }
 
-        if (next) last = next; // HDM-368 : don't give up on error
+        // An upstream node standing in for a terminal that failed would be of the wrong kind.
+        last = (&node == &network.nodes.back()) ? next : nullptr;
     }
 
     // set bindings (fixme: only works for Moonray shaders)
     for (const pxr::HdMaterialRelationship& rel : network.relationships) {
         // Input connection
-        SceneObject* input;
+        SceneObject* input = nullptr;
 
         // Moonray name is absolute path (HDM-401)
         std::string moonrayInputName = rel.inputId.MakeAbsolutePath(GetId()).GetString();
@@ -344,19 +409,13 @@ Material::updateTerminal(pxr::TfToken terminalName,
             input = renderDelegate.getSceneObject(moonrayInputName);
         }
 
+        // A node that could not be made is already recorded.
         if (!input) {
             continue;
         }
 
-        // Special handling for specific nodes
-
-        // Skip IOR maps
-        if (rel.outputName.GetString().find("ior") != std::string::npos) {
-            continue;
-        }
-
         // UsdUVTexture map special handling
-        if (std::string::npos && input->getSceneClass().getName() == "UsdUVTexture") {
+        if (input->getSceneClass().getName() == "UsdUVTexture") {
             try {
                 UpdateGuard guard(input);
 
@@ -375,65 +434,46 @@ Material::updateTerminal(pxr::TfToken terminalName,
                 int enumValue = input->getSceneClass().getEnumValue(outputModeKey, channel);
                 input->set(outputModeKey, enumValue);
             } catch (const std::exception& e) {
-                Logger::error(rel.outputId, ": ", e.what());
-                last = nullptr;
+                reject(rejections, rel.inputId.GetName() + "." + rel.inputName.GetString() + ": " + e.what());
             }
         }
 
-        // Output
-        SceneObject* output;
-        // Check if output is in nodeChannelMap
+        // Output: one object per channel of a node with outputs, or the node's one object.
         // Moonray name is absolute path (HDM-401)
         std::string moonrayOutputName = rel.outputId.MakeAbsolutePath(GetId()).GetString();
+        std::vector<SceneObject*> outputs;
         auto it = nodeChannelMap.find(rel.outputId.GetString());
         if (it != nodeChannelMap.end()) {
-            // Create a binding for each channel's node
             for (const std::string& channel : it->second) {
-                const std::string outputNodeName =
-                    getNodeWithChannelName(moonrayOutputName,
-                                           channel);
-
-                output = renderDelegate.getSceneObject(outputNodeName);
-                if (!output) {
-                    continue;
-                }
-
-                try {
-                    UpdateGuard guard(output);
-
-                    const scene_rdl2::rdl2::Attribute* attribute(
-                        output->getSceneClass().getAttribute(rel.outputName.GetString()));
-
-                    if (attribute->getType() == scene_rdl2::rdl2::TYPE_SCENE_OBJECT) {
-                        output->set(AttributeKey<SceneObject*>(*attribute), input);
-                    } else {
-                        ValueConverter::setBinding(output, attribute, input);
-                    }
-                } catch (const std::exception& e) {
-                    Logger::error(rel.outputId, ": ", e.what());
-                    last = nullptr;
-                }
+                SceneObject* output = renderDelegate.getSceneObject(getNodeWithChannelName(moonrayOutputName, channel));
+                if (output) outputs.push_back(output);
             }
         } else {
-            output = renderDelegate.getSceneObject(moonrayOutputName);
-            if (!output) {
-                continue;
-            }
+            SceneObject* output = renderDelegate.getSceneObject(moonrayOutputName);
+            if (output) outputs.push_back(output);
+        }
 
+        const std::string connection = rel.outputId.GetName() + "." + rel.outputName.GetString();
+        for (SceneObject* output : outputs) {
             try {
                 UpdateGuard guard(output);
 
-                const scene_rdl2::rdl2::Attribute* attribute(
-                    output->getSceneClass().getAttribute(rel.outputName.GetString()));
+                const scene_rdl2::rdl2::SceneClass& sceneClass = output->getSceneClass();
+                const scene_rdl2::rdl2::Attribute* attribute = nullptr;
+                try {
+                    attribute = sceneClass.getAttribute(rel.outputName.GetString());
+                } catch (const scene_rdl2::except::KeyError&) {
+                    reject(rejections, connection + ": " + sceneClass.getName() + " has no such attribute to connect");
+                    continue;
+                }
 
                 if (attribute->getType() == scene_rdl2::rdl2::TYPE_SCENE_OBJECT) {
                     output->set(AttributeKey<SceneObject*>(*attribute), input);
-                } else {
-                    ValueConverter::setBinding(output, attribute, input);
+                } else if (not ValueConverter::setBinding(output, attribute, input)) {
+                    reject(rejections, connection + ": cannot take a connection, only a value");
                 }
             } catch (const std::exception& e) {
-                Logger::error(rel.outputId, ": ", e.what());
-                last = nullptr;
+                reject(rejections, connection + ": " + e.what());
             }
         }
     }

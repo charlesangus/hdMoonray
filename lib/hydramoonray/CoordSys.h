@@ -5,6 +5,8 @@
 
 #include <pxr/imaging/hd/coordSys.h>
 
+#include <mutex>
+
 namespace scene_rdl2 {namespace rdl2 { class SceneObject; } }
 
 namespace hdMoonray {
@@ -27,10 +29,19 @@ public:
               pxr::HdRenderParam*   renderParam,
               pxr::HdDirtyBits*     dirtyBits) override;
 
+    /// The object a shader's object attribute takes for the coordinate system named name that is
+    /// bound to the geometry: the camera the system's prim is, or else a camera that carries the
+    /// prim's transform. Null if no system of that name is bound to it.
     static scene_rdl2::rdl2::SceneObject* getBinding(
         pxr::HdSceneDelegate*, RenderDelegate&,
         const pxr::SdfPath& geomPath, pxr::TfToken name);
+
+private:
+    scene_rdl2::rdl2::SceneObject* sceneObject(pxr::HdSceneDelegate*, RenderDelegate&);
+
+    std::mutex mCreateMutex;
+    // The camera made to carry the transform, when the prim is not a camera.
+    scene_rdl2::rdl2::SceneObject* mObject = nullptr;
 };
 
 }
-

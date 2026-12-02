@@ -249,7 +249,28 @@ RenderDelegate::GetRenderStats() const
             stats[rpAnn] = status;
         }
     }
+    // Published whether or not a frame is under way: what a material lost is known once it is synced.
+    std::lock_guard<std::mutex> lock(mRejectionsMutex);
+    if (!mMaterialRejections.empty()) {
+        pxr::VtDictionary rejections;
+        for (const auto& material : mMaterialRejections) {
+            rejections[material.first.GetString()] = pxr::VtValue(material.second);
+        }
+        static const pxr::TfToken materialRejections("natron:materialRejections");
+        stats[materialRejections] = pxr::VtValue(rejections);
+    }
     return stats;
+}
+
+void
+RenderDelegate::setMaterialRejections(const pxr::SdfPath& material, const std::vector<std::string>& rejections)
+{
+    std::lock_guard<std::mutex> lock(mRejectionsMutex);
+    if (rejections.empty()) {
+        mMaterialRejections.erase(material);
+    } else {
+        mMaterialRejections[material] = rejections;
+    }
 }
 
 bool
@@ -374,6 +395,9 @@ void
 RenderDelegate::DestroySprim(pxr::HdSprim *sPrim)
 {
     mLights.erase(sPrim);
+    if (dynamic_cast<Material*>(sPrim)) {
+        setMaterialRejections(sPrim->GetId(), {});
+    }
     delete sPrim;
 }
 
@@ -459,7 +483,7 @@ RenderDelegate::createSceneObject(const std::string& className, const pxr::SdfPa
 }
 
 scene_rdl2::rdl2::SceneObject*
-RenderDelegate::createSceneObject(const std::string& className, const std::string& id)
+RenderDelegate::createSceneObject(const std::string& className, const std::string& id, std::string* failure)
 {
     // for now rely on sceneContext reusing existing object
     try {
@@ -467,9 +491,14 @@ RenderDelegate::createSceneObject(const std::string& className, const std::strin
     } catch (const scene_rdl2::except::TypeError& e) {
         // assume this error is a className collision, try again with a different name
         Logger::info(e.what());
-        return createSceneObject(className, id+className);
+        return createSceneObject(className, id+className, failure);
     } catch (const std::exception& e) {
-        Logger::error(id, ": ", e.what());
+        if (failure) {
+            *failure = e.what();
+            Logger::info(id, ": ", e.what());
+        } else {
+            Logger::error(id, ": ", e.what());
+        }
         return nullptr;
     }
 }

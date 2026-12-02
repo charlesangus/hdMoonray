@@ -13,6 +13,8 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <string>
+#include <vector>
 
 namespace scene_rdl2 {namespace rdl2 {
 class Camera;
@@ -224,7 +226,9 @@ public:
     scene_rdl2::rdl2::SceneContext& acquireSceneContext() { beginUpdate(); return mRenderer->getSceneContext(); }
 
     scene_rdl2::rdl2::SceneObject* createSceneObject(const std::string& className, const pxr::SdfPath& id);
-    scene_rdl2::rdl2::SceneObject* createSceneObject(const std::string& className, const std::string& id);
+    // With failure, why the object could not be made goes there instead of to the log.
+    scene_rdl2::rdl2::SceneObject* createSceneObject(const std::string& className, const std::string& id,
+                                                     std::string* failure = nullptr);
 
     scene_rdl2::rdl2::SceneObject* getSceneObject(const pxr::SdfPath& id);
     scene_rdl2::rdl2::SceneObject* getSceneObject(const std::string& id);
@@ -235,6 +239,12 @@ public:
     scene_rdl2::rdl2::Material* errorMaterial();
     // Default volume shader
     scene_rdl2::rdl2::VolumeShader* defaultVolumeShader();
+
+    // What the material's network asked for that could not be made: a shader class, a parameter, a
+    // value, a connection or a coordinate system, each with the reason. GetRenderStats() publishes
+    // them as natron:materialRejections, a dictionary from each material's path to its list. An
+    // empty list forgets the material.
+    void setMaterialRejections(const pxr::SdfPath& material, const std::vector<std::string>& rejections);
 
     // Add geometry to layer, assigns material/lights.
     int assign(scene_rdl2::rdl2::Geometry* geometry,
@@ -441,6 +451,8 @@ private:
     pxr::SdfPath mPrimaryCameraId;
     bool mFollowPrimaryCamera = true;
     pxr::GfVec2f mMotionWindow{0.0f, 0.0f};
+    mutable std::mutex mRejectionsMutex;
+    std::map<pxr::SdfPath, std::vector<std::string>> mMaterialRejections;
 };
 
 // Same as scene_rdl2::rdl2:::SceneObject::UpdateGuard but also stops the renderer
