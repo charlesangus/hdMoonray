@@ -13,6 +13,7 @@
 #include <mcrt_messages/RenderMessages.h>
 
 #include <iostream>
+#include <sstream>
 
 namespace hdMoonray {
 
@@ -154,6 +155,30 @@ ArrasRenderer::connect(bool resetFailureCount)
     return true;
 }
 
+// The computation sends what it logs as an error or fatal error (a shader that cannot open its
+// texture, say) as generic comments, a line per message behind this prefix; the other generic
+// comments are its debug console's. Logged here, they reach the host as this delegate's errors.
+void
+ArrasRenderer::logComputationErrors(const std::string& comment)
+{
+    static const std::string prefix = "mcrt log: ";
+    std::istringstream lines(comment);
+    std::string line;
+    while (std::getline(lines, line)) {
+        if (line.compare(0, prefix.size(), prefix) != 0) {
+            continue;
+        }
+        std::string text = line.substr(prefix.size());
+        for (const std::string level : {"Fatal: ", "Error: "}) {
+            if (text.compare(0, level.size(), level) == 0) {
+                text = text.substr(level.size());
+                break;
+            }
+        }
+        Logger::error(text);
+    }
+}
+
 void
 ArrasRenderer::messageHandler(const arras4::api::Message& msg)
 {
@@ -177,7 +202,8 @@ ArrasRenderer::messageHandler(const arras4::api::Message& msg)
                       " status=", frameMsg->getStatus(),
                       " numBuffers=", frameMsg->mHeader.mNumBuffers);
 
-        mFbReceiver->decodeProgressiveFrame(*frameMsg, true, [&]() {} /*no-op callback*/);
+        mFbReceiver->decodeProgressiveFrame(*frameMsg, true, [&]() {} /*no-op callback*/,
+                                            [](const std::string& comment) { logComputationErrors(comment); });
 
         // update progress. This may be -1.0 if mFbReceiver has received no images at all.
         // After the first received image, it should remain >= 0.0

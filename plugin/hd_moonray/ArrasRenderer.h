@@ -56,6 +56,7 @@ private:
 
      // Called when messages are received from the renderer
     void messageHandler(const arras4::api::Message& msg);
+    static void logComputationErrors(const std::string& comment);
 
     // Called whenever an exception is thrown.
     void exceptionHandler(const std::exception& e);
