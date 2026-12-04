@@ -14,6 +14,7 @@ namespace scene_rdl2 {
     namespace rdl2 { class RenderOutput; }
     namespace fb_util { class VariablePixelBuffer; }
 }
+namespace Natron { struct HydraDeepBuffer; }
 namespace hdMoonray {
 
 class RenderSettings;
@@ -71,6 +72,11 @@ public:
 
     /// Free memory allocated by allocate() or resolve(). Destructor should also free anything not deallocated
     virtual void deallocate(scene_rdl2::rdl2::RenderOutput*, PixelData&) = 0;
+
+    /// Sets deep to the deep frame of the latest complete render of the deep output ro, when it differs from
+    /// the one numbered activity, and updates activity. False when there is no new one.
+    virtual bool resolveDeep(scene_rdl2::rdl2::RenderOutput* ro, Natron::HydraDeepBuffer& deep, unsigned& activity)
+        { return false; }
 
     virtual void applySettings(const RenderSettings&)=0;
     void setIsHoudini(bool v) { mIsHoudini = v; }

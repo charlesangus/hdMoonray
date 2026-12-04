@@ -11,7 +11,9 @@
 #include <mcrt_messages/RDLMessage.h>
 #include <mcrt_messages/CreditUpdate.h>
 #include <mcrt_messages/RenderMessages.h>
+#include <hydramoonray/natron/HydraDeepBuffer.h>
 
+#include <algorithm>
 #include <iostream>
 
 namespace hdMoonray {
@@ -211,8 +213,133 @@ ArrasRenderer::messageHandler(const arras4::api::Message& msg)
             Logger::error("Credit message send failed: ",ex.what());
             hdmLogArras("creditSendFailed");
         }
+    } else if (msg.classId() == mcrt::DeepFrame::ID) {
+        receiveDeepFrame(*msg.contentAs<mcrt::DeepFrame>());
     }
     hdmLogArras("endMessageHandler");
+}
+
+// A new layout needs the assembly below to change with it.
+static_assert(Natron::HydraDeepBuffer::kLayoutVersion == 1, "HydraDeepBuffer layout changed");
+
+void
+ArrasRenderer::receiveDeepFrame(const mcrt::DeepFrame& band)
+{
+    // Bands of a render an update has superseded.
+    if (band.mFrameId < mLatestUpdateFrameId) return;
+
+    if (band.mBandCount == 0) {
+        Logger::info("Received a frame without deep for frame id ", band.mFrameId);
+        mDeepBands.clear();
+        publishDeepFrame(nullptr);
+        mDeepReceived = true;
+        return;
+    }
+
+    if (band.mFrameId != mDeepFrameId || band.mBandCount != mDeepBands.size() || band.mWidth != mDeepWidth ||
+        band.mHeight != mDeepHeight || band.mChannelNames != mDeepChannelNames) {
+        mDeepFrameId = band.mFrameId;
+        mDeepWidth = band.mWidth;
+        mDeepHeight = band.mHeight;
+        mDeepChannelNames = band.mChannelNames;
+        mDeepBands.assign(band.mBandCount, DeepBand());
+        mDeepBandReceived.assign(band.mBandCount, false);
+        mDeepBandsReceived = 0;
+    }
+    if (band.mBandIndex >= mDeepBands.size() || mDeepBandReceived[band.mBandIndex]) {
+        Logger::error("Deep frame ", band.mFrameId, ": unexpected band ", band.mBandIndex, " of ", band.mBandCount);
+        return;
+    }
+
+    DeepBand& stored = mDeepBands[band.mBandIndex];
+    stored.mRowBegin = band.mRowBegin;
+    stored.mRowEnd = band.mRowEnd;
+    stored.mCounts = band.mCounts;
+    stored.mSamples = band.mSamples;
+    mDeepBandReceived[band.mBandIndex] = true;
+    if (++mDeepBandsReceived == mDeepBands.size()) {
+        assembleDeepFrame();
+    }
+}
+
+void
+ArrasRenderer::assembleDeepFrame()
+{
+    const size_t channelCount = mDeepChannelNames.size();
+    uint32_t nextRow = 0;
+    uint64_t total = 0;
+    for (const DeepBand& band : mDeepBands) {
+        if (band.mRowBegin != nextRow) {
+            Logger::error("Deep frame ", mDeepFrameId, ": its bands leave a gap at row ", nextRow);
+            mDeepBands.clear();
+            publishDeepFrame(nullptr);
+            mDeepReceived = true;
+            return;
+        }
+        nextRow = band.mRowEnd;
+        total += band.mSamples.size() / std::max<size_t>(channelCount, 1);
+    }
+    if (nextRow != mDeepHeight) {
+        Logger::error("Deep frame ", mDeepFrameId, ": its bands end at row ", nextRow, " of ", mDeepHeight);
+        mDeepBands.clear();
+        publishDeepFrame(nullptr);
+        mDeepReceived = true;
+        return;
+    }
+
+    // The bands run from the bottom row, as HydraDeepBuffer's pixels do.
+    auto samples = std::make_shared<Natron::HydraDeepSamples>();
+    const size_t pixels = size_t(mDeepWidth) * mDeepHeight;
+    samples->sampleCounts.reserve(pixels);
+    samples->offsets.reserve(pixels);
+    samples->channels.assign(channelCount, std::vector<float>(total));
+    uint64_t offset = 0;
+    for (DeepBand& band : mDeepBands) {
+        const size_t bandSamples = band.mSamples.size() / std::max<size_t>(channelCount, 1);
+        for (size_t c = 0; c < channelCount; ++c) {
+            float* out = samples->channels[c].data() + offset;
+            for (size_t s = 0; s < bandSamples; ++s) {
+                out[s] = band.mSamples[s * channelCount + c];
+            }
+        }
+        for (uint32_t count : band.mCounts) {
+            samples->sampleCounts.push_back(count);
+            samples->offsets.push_back(offset);
+            offset += count;
+        }
+        band = DeepBand();
+    }
+    mDeepBands.clear();
+
+    auto deep = std::make_shared<Natron::HydraDeepBuffer>();
+    deep->width = mDeepWidth;
+    deep->height = mDeepHeight;
+    deep->channelNames = mDeepChannelNames;
+    deep->samples = samples;
+    Logger::info("Received deep frame id ", mDeepFrameId, ": ", mDeepWidth, "x", mDeepHeight, ", ", total,
+                 " samples of ", channelCount, " channels");
+    publishDeepFrame(deep);
+    mDeepReceived = true;
+}
+
+void
+ArrasRenderer::publishDeepFrame(std::shared_ptr<const Natron::HydraDeepBuffer> deep)
+{
+    {
+        std::lock_guard<std::mutex> guard(mDeepMutex);
+        mDeep = std::move(deep);
+        ++mDeepActivity;
+    }
+}
+
+bool
+ArrasRenderer::resolveDeep(scene_rdl2::rdl2::RenderOutput*, Natron::HydraDeepBuffer& deep, unsigned& activity)
+{
+    std::lock_guard<std::mutex> guard(mDeepMutex);
+    if (activity == mDeepActivity) return false;
+    deep = mDeep ? *mDeep : Natron::HydraDeepBuffer();
+    activity = mDeepActivity;
+    return true;
 }
 
 void 
@@ -433,6 +560,18 @@ ArrasRenderer::endUpdate()
         mFirstMessageSent = true; // we've now sent the first message
         mFrameComplete = false;   // we don't have a complete render of the last update...
 
+        // A merged multi-host render carries no deep.
+        bool deepExpected = false;
+        if (!mSettings.isMultiHost()) {
+            for (const scene_rdl2::rdl2::RenderOutput* ro : mSceneContext->getAllRenderOutputs()) {
+                deepExpected = deepExpected || (ro->getActive() && ro->getOutputType() == "deep");
+            }
+        }
+        mDeepExpected = deepExpected;
+        mDeepReceived = false;
+        mDeepBands.clear();
+        publishDeepFrame(nullptr);
+
         mUpdateActive = false;
         hdmLogArras("endSendUpdate");
     } // drop the lock before doing commit
@@ -448,7 +587,7 @@ ArrasRenderer::isFrameComplete() const
     // Asks whether the current image in mFbReceiver is a complete render of the last update sent
     // out. Sending a new update sets this immediately to false, until a new image comes in that
     // completes the render of the new update.
-    return !mUpdateActive && mFrameComplete;
+    return !mUpdateActive && mFrameComplete && (!mDeepExpected || mDeepReceived);
 }
 
 }
