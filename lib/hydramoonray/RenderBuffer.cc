@@ -318,6 +318,19 @@ RenderBuffer::bind(const pxr::HdRenderPassAovBinding& aovBinding, const Camera* 
                     content.UncheckedGet<std::string>() == kHydraDeepAovContentOpacity;
                 ro.setResult(opacityOnly ? RO::RESULT_ALPHA : RO::RESULT_BEAUTY);
 
+                // The default OpenDCX format renders an 8x8 subpixel grid without a pixel filter, which
+                // changes the beauty, and Natron drops its masks.
+                const pxr::VtValue userFormat =
+                    mRenderDelegate->GetRenderSetting(pxr::TfToken("moonray:sceneVariable:deep_format"));
+                const pxr::VtValue userFormatShortName =
+                    mRenderDelegate->GetRenderSetting(pxr::TfToken("sceneVariable_deep_format"));
+                if (userFormat.IsEmpty() && userFormatShortName.IsEmpty()) {
+                    scene_rdl2::rdl2::SceneVariables& sv =
+                        mRenderDelegate->acquireSceneContext().getSceneVariables();
+                    UpdateGuard svGuard(sv);
+                    sv.set(sv.sDeepFormat, 0);
+                }
+
             } else if (desc) {
                 if (desc->hdFormat == pxr::HdFormatInt32) {
                     // this is for the instanceId (important for viewport selection) and similar primvars
