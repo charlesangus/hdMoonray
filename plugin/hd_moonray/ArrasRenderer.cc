@@ -222,11 +222,38 @@ ArrasRenderer::messageHandler(const arras4::api::Message& msg)
 // A new layout needs the assembly below to change with it.
 static_assert(Natron::HydraDeepBuffer::kLayoutVersion == 1, "HydraDeepBuffer layout changed");
 
+namespace {
+
+// The number of samples a band's counts describe, or false if their sum overflows.
+bool
+countSum(const std::vector<uint32_t>& counts, uint64_t& sum)
+{
+    sum = 0;
+    for (uint32_t c : counts) {
+        if (__builtin_add_overflow(sum, uint64_t(c), &sum)) return false;
+    }
+    return true;
+}
+
+// Whether a band's counts cover its rows of a width-wide frame and its samples hold exactly what they count.
+bool
+bandIsConsistent(uint32_t width, size_t channelCount, uint32_t rowBegin, uint32_t rowEnd,
+                 const std::vector<uint32_t>& counts, const std::vector<float>& samples, uint64_t& sampleCount)
+{
+    uint64_t floats = 0;
+    return channelCount > 0 && rowBegin < rowEnd && counts.size() == uint64_t(width) * (rowEnd - rowBegin) &&
+           countSum(counts, sampleCount) && !__builtin_mul_overflow(sampleCount, uint64_t(channelCount), &floats) &&
+           floats == samples.size();
+}
+
+} // namespace
+
 void
 ArrasRenderer::receiveDeepFrame(const mcrt::DeepFrame& band)
 {
     // Bands of a render an update has superseded.
     if (band.mFrameId < mLatestUpdateFrameId) return;
+    if (mDeepFrameRejected && band.mFrameId == mDeepRejectedFrameId) return;
 
     if (band.mBandCount == 0) {
         Logger::info("Received a frame without deep for frame id ", band.mFrameId);
@@ -251,6 +278,16 @@ ArrasRenderer::receiveDeepFrame(const mcrt::DeepFrame& band)
         return;
     }
 
+    uint64_t sampleCount = 0;
+    if (band.mRowEnd > mDeepHeight ||
+        !bandIsConsistent(mDeepWidth, mDeepChannelNames.size(), band.mRowBegin, band.mRowEnd, band.mCounts,
+                          band.mSamples, sampleCount)) {
+        Logger::error("Deep frame ", band.mFrameId, ": band ", band.mBandIndex, " of ", band.mBandCount,
+                      " does not match its counts or rows");
+        rejectDeepFrame();
+        return;
+    }
+
     DeepBand& stored = mDeepBands[band.mBandIndex];
     stored.mRowBegin = band.mRowBegin;
     stored.mRowEnd = band.mRowEnd;
@@ -263,6 +300,16 @@ ArrasRenderer::receiveDeepFrame(const mcrt::DeepFrame& band)
 }
 
 void
+ArrasRenderer::rejectDeepFrame()
+{
+    mDeepFrameRejected = true;
+    mDeepRejectedFrameId = mDeepFrameId;
+    mDeepBands.clear();
+    publishDeepFrame(nullptr);
+    mDeepReceived = true;
+}
+
+void
 ArrasRenderer::assembleDeepFrame()
 {
     const size_t channelCount = mDeepChannelNames.size();
@@ -271,19 +318,22 @@ ArrasRenderer::assembleDeepFrame()
     for (const DeepBand& band : mDeepBands) {
         if (band.mRowBegin != nextRow) {
             Logger::error("Deep frame ", mDeepFrameId, ": its bands leave a gap at row ", nextRow);
-            mDeepBands.clear();
-            publishDeepFrame(nullptr);
-            mDeepReceived = true;
+            rejectDeepFrame();
+            return;
+        }
+        uint64_t bandSamples = 0;
+        if (band.mRowEnd > mDeepHeight || !bandIsConsistent(mDeepWidth, channelCount, band.mRowBegin, band.mRowEnd,
+                                                             band.mCounts, band.mSamples, bandSamples)) {
+            Logger::error("Deep frame ", mDeepFrameId, ": the band at row ", nextRow, " does not match its counts");
+            rejectDeepFrame();
             return;
         }
         nextRow = band.mRowEnd;
-        total += band.mSamples.size() / std::max<size_t>(channelCount, 1);
+        total += bandSamples;
     }
     if (nextRow != mDeepHeight) {
         Logger::error("Deep frame ", mDeepFrameId, ": its bands end at row ", nextRow, " of ", mDeepHeight);
-        mDeepBands.clear();
-        publishDeepFrame(nullptr);
-        mDeepReceived = true;
+        rejectDeepFrame();
         return;
     }
 
@@ -295,17 +345,30 @@ ArrasRenderer::assembleDeepFrame()
     samples->channels.assign(channelCount, std::vector<float>(total));
     uint64_t offset = 0;
     for (DeepBand& band : mDeepBands) {
-        const size_t bandSamples = band.mSamples.size() / std::max<size_t>(channelCount, 1);
+        const size_t bandSamples = band.mSamples.size() / channelCount;
+        if (offset > total || bandSamples > total - offset) {
+            Logger::error("Deep frame ", mDeepFrameId, ": the band at row ", band.mRowBegin,
+                          " overruns the frame's samples");
+            rejectDeepFrame();
+            return;
+        }
         for (size_t c = 0; c < channelCount; ++c) {
             float* out = samples->channels[c].data() + offset;
             for (size_t s = 0; s < bandSamples; ++s) {
                 out[s] = band.mSamples[s * channelCount + c];
             }
         }
+        const uint64_t bandEnd = offset + bandSamples;
         for (uint32_t count : band.mCounts) {
             samples->sampleCounts.push_back(count);
             samples->offsets.push_back(offset);
             offset += count;
+        }
+        if (offset != bandEnd) {
+            Logger::error("Deep frame ", mDeepFrameId, ": the band at row ", band.mRowBegin,
+                          " counts other than its samples");
+            rejectDeepFrame();
+            return;
         }
         band = DeepBand();
     }

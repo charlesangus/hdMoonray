@@ -64,6 +64,8 @@ private:
     // Called with mMutex held.
     void receiveDeepFrame(const mcrt::DeepFrame& band);
     void assembleDeepFrame();
+    // Drops the deep frame being received and its later bands; the frame completes without deep.
+    void rejectDeepFrame();
     void publishDeepFrame(std::shared_ptr<const Natron::HydraDeepBuffer> deep);
 
     // Called whenever an exception is thrown.
@@ -140,6 +142,8 @@ private:
     std::vector<DeepBand> mDeepBands;
     std::vector<bool> mDeepBandReceived;
     uint32_t mDeepBandsReceived{0};
+    bool mDeepFrameRejected{false};
+    uint32_t mDeepRejectedFrameId{0};
 
     // The latest complete deep frame, or none, and a number that changes with it. Kept apart from mMutex,
     // which connect() can hold for a whole connect timeout.
