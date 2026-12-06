@@ -61,6 +61,7 @@ private:
 
      // Called when messages are received from the renderer
     void messageHandler(const arras4::api::Message& msg);
+    static void logComputationErrors(const std::string& comment);
     // Called with mMutex held.
     void receiveDeepFrame(const mcrt::DeepFrame& band);
     void assembleDeepFrame();

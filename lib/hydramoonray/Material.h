@@ -6,6 +6,11 @@
 #include <pxr/imaging/hd/material.h>
 #include <pxr/imaging/hd/rprim.h>
 
+#include <map>
+#include <mutex>
+#include <string>
+#include <vector>
+
 namespace scene_rdl2 { namespace rdl2 {
 class SceneObject;
 class Material;
@@ -52,7 +57,10 @@ public:
                     const pxr::HdRprim*, bool volume = false);
 
 private:
+    // Builds the terminal and publishes, with the material's other terminals, what it could not take.
     scene_rdl2::rdl2::SceneObject* updateTerminal(pxr::TfToken terminal, RenderDelegate&, pxr::HdSceneDelegate*, const pxr::HdRprim*);
+    scene_rdl2::rdl2::SceneObject* buildTerminal(pxr::TfToken terminal, RenderDelegate&, pxr::HdSceneDelegate*,
+                                                 const pxr::HdRprim*, std::vector<std::string>* rejections);
     pxr::VtValue mResource;
     bool mMaterialDirty;
     bool mDisplacementDirty;
@@ -62,6 +70,8 @@ private:
     scene_rdl2::rdl2::VolumeShader* mVolumeShader = nullptr;
     const pxr::HdRprim* mGeom = nullptr;
     std::mutex mCreateMutex;
+    // What each terminal's network could not take, under mCreateMutex.
+    std::map<pxr::TfToken, std::vector<std::string>> mRejections;
 };
 
 }
@@ -74,7 +84,8 @@ getCoordSysBinding(
     hdMoonray::RenderDelegate&,
     pxr::HdSceneDelegate*,
     const pxr::HdMaterialNode& , pxr::TfToken ,
-    const pxr::HdRprim*
+    const pxr::HdRprim*,
+    std::vector<std::string>* rejections = nullptr
 );
 scene_rdl2::rdl2::SceneObject*
 makeMoonrayShader(
@@ -82,5 +93,6 @@ makeMoonrayShader(
     pxr::HdSceneDelegate*,
     const pxr::HdMaterialNode&,
     const std::string& nodeName,
-    const pxr::HdRprim*
+    const pxr::HdRprim*,
+    std::vector<std::string>* rejections = nullptr
 );

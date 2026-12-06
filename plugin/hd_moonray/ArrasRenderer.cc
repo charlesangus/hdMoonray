@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <iostream>
+#include <sstream>
 
 namespace hdMoonray {
 
@@ -156,6 +157,39 @@ ArrasRenderer::connect(bool resetFailureCount)
     return true;
 }
 
+// The computation sends what it logs as an error or fatal error (a shader that cannot open its
+// texture, say) as generic comments, a line per message behind this prefix; the other generic
+// comments are its debug console's. Logged here, they reach the host as this delegate's errors.
+// The receiver hands them over wrapped per render node, as
+//   genericComment (machineId:0 hostName:host) {
+//     mcrt log: Error: ...
+//   }
+// so a line is read past its indent, and the wrapper's own lines never carry the prefix.
+void
+ArrasRenderer::logComputationErrors(const std::string& comment)
+{
+    static const std::string prefix = "mcrt log: ";
+    std::istringstream lines(comment);
+    std::string line;
+    while (std::getline(lines, line)) {
+        const size_t start = line.find_first_not_of(" \t");
+        if ((start == std::string::npos) || (line.compare(start, prefix.size(), prefix) != 0)) {
+            continue;
+        }
+        std::string text = line.substr(start + prefix.size());
+        while (!text.empty() && (text.back() == '\r')) {
+            text.pop_back();
+        }
+        for (const std::string level : {"Fatal: ", "Error: "}) {
+            if (text.compare(0, level.size(), level) == 0) {
+                text = text.substr(level.size());
+                break;
+            }
+        }
+        Logger::error(text);
+    }
+}
+
 void
 ArrasRenderer::messageHandler(const arras4::api::Message& msg)
 {
@@ -179,7 +213,8 @@ ArrasRenderer::messageHandler(const arras4::api::Message& msg)
                       " status=", frameMsg->getStatus(),
                       " numBuffers=", frameMsg->mHeader.mNumBuffers);
 
-        mFbReceiver->decodeProgressiveFrame(*frameMsg, true, [&]() {} /*no-op callback*/);
+        mFbReceiver->decodeProgressiveFrame(*frameMsg, true, [&]() {} /*no-op callback*/,
+                                            [](const std::string& comment) { logComputationErrors(comment); });
 
         // update progress. This may be -1.0 if mFbReceiver has received no images at all.
         // After the first received image, it should remain >= 0.0
@@ -612,6 +647,14 @@ ArrasRenderer::endUpdate()
         // Set the frame id (aka sync id) so that we can tell when we
         // start receiving frames associated with this update
         rdlMsg->mSyncId = ++mLatestUpdateFrameId;
+
+        // Until its first frame the computation sends nothing while it decodes the scene and
+        // starts its render prep, which a heavy scene can make long: the host must not take that
+        // for an engine that never came ready. Set before the send, so a frame's status that
+        // arrives at once is not overwritten.
+        if (!mFirstMessageSent) {
+            setStatusString("Loading scene");
+        }
 
         // Send the render data to the computation
         try {

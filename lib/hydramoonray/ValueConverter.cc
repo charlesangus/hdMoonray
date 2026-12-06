@@ -153,14 +153,24 @@ static bool _setAttribute(SceneObject* sceneObj, const Attribute* attribute, con
 void
 ValueConverter::setAttribute(SceneObject* sceneObj, const Attribute* attribute, const pxr::VtValue& val)
 {
+    std::string rejection;
+    if (!setAttribute(sceneObj, attribute, val, &rejection)) {
+        Logger::error(sceneObj->getName(), '.', attribute->getName(), ": ", rejection);
+    }
+}
+
+bool
+ValueConverter::setAttribute(SceneObject* sceneObj, const Attribute* attribute, const pxr::VtValue& val,
+                             std::string* rejection)
+{
     switch(attribute->getType()) {
     case TYPE_BOOL:
         if (val.IsHolding<long>()) {
             sceneObj->set(AttributeKey<Bool>(*attribute), static_cast<bool>(val.UncheckedGet<long>()));
-            return;
+            return true;
         }
-        if (_setAttributeRef<Bool, bool>(sceneObj, attribute, val)) return;
-        if (_setAttribute<Bool, int>(sceneObj, attribute, val)) return; // used by show_specular by Houdini
+        if (_setAttributeRef<Bool, bool>(sceneObj, attribute, val)) return true;
+        if (_setAttribute<Bool, int>(sceneObj, attribute, val)) return true; // used by show_specular by Houdini
         break;
     case TYPE_INT:
         if (attribute->isEnumerable()) {
@@ -170,18 +180,19 @@ ValueConverter::setAttribute(SceneObject* sceneObj, const Attribute* attribute, 
             } else if (val.IsHolding<std::string>()) {
                 key = &(val.UncheckedGet<std::string>());
             } else if (val.IsHolding<long>() || val.IsHolding<int>()) {
+                // A number is the enum's value, not its position: several enums skip values.
                 const int intVal = val.IsHolding<long>() ?
                                    static_cast<int>(val.UncheckedGet<long>()) :
                                    val.UncheckedGet<int>();
-                int index = 0;
                 for (auto it = attribute->beginEnumValues(); it != attribute->endEnumValues(); ++it) {
-                    if (index == intVal) {
-                        sceneObj->set(AttributeKey<Int>(*attribute), it->first);
-                        return;
+                    if (it->first == intVal) {
+                        _set(sceneObj, attribute, it->first);
+                        _clearBinding(sceneObj,attribute);
+                        return true;
                     }
-                    ++index;
                 }
-                break;
+                *rejection = "no choice has the value " + std::to_string(intVal);
+                return false;
             } else {
                 break; // go print normal error message
             }
@@ -189,147 +200,148 @@ ValueConverter::setAttribute(SceneObject* sceneObj, const Attribute* attribute, 
                 if (it->second == *key) {
                     _set(sceneObj, attribute, it->first);
                     _clearBinding(sceneObj,attribute);
-                    return;
+                    return true;
                 }
             }
-            Logger::error(sceneObj->getName(), '.', attribute->getName(),
-                          ": Invalid enum key '", *key, "'");
-            return;
+            *rejection = "no choice is named '" + *key + "'";
+            return false;
         } else  if (val.IsHolding<long>()) {
             sceneObj->set(AttributeKey<Int>(*attribute), static_cast<int>(val.UncheckedGet<long>()));
-            return;
+            return true;
         } else {
-            if (_setAttributeRef<Int, int>(sceneObj, attribute, val)) return;
+            if (_setAttributeRef<Int, int>(sceneObj, attribute, val)) return true;
         }
         break;
     case TYPE_LONG:
-        if (_setAttributeRef<Long, long>(sceneObj, attribute, val)) return;
+        if (_setAttributeRef<Long, long>(sceneObj, attribute, val)) return true;
         break;
     case TYPE_FLOAT:
         if (val.IsHolding<int>()) {
             const float floatVal = static_cast<float>(val.UncheckedGet<int>());
             sceneObj->set(AttributeKey<Float>(*attribute), floatVal);
-            return;
+            return true;
         } else if (val.IsHolding<long>()) {
             const float floatVal = static_cast<float>(val.UncheckedGet<long>());
             sceneObj->set(AttributeKey<Float>(*attribute), floatVal);
-            return;
+            return true;
         } else {
-            if (_setAttributeRef<Float, float>(sceneObj, attribute, val)) return;
-            if (_setAttribute<Float, double>(sceneObj, attribute, val)) return;
+            if (_setAttributeRef<Float, float>(sceneObj, attribute, val)) return true;
+            if (_setAttribute<Float, double>(sceneObj, attribute, val)) return true;
             // handle incorrect types in Input bindings
-            if (_setAttributeRef<Float, pxr::GfVec3f>(sceneObj, attribute, val)) return;
+            if (_setAttributeRef<Float, pxr::GfVec3f>(sceneObj, attribute, val)) return true;
         }
         break;
     case TYPE_DOUBLE:
-        if (_setAttributeRef<Double, double>(sceneObj, attribute, val)) return;
-        if (_setAttribute<Double, float>(sceneObj, attribute, val)) return;
+        if (_setAttributeRef<Double, double>(sceneObj, attribute, val)) return true;
+        if (_setAttribute<Double, float>(sceneObj, attribute, val)) return true;
         break;
     case TYPE_STRING:
-        if (attribute->isFilename() &&
-            val.IsHolding<pxr::SdfAssetPath>()) {
+        if (val.IsHolding<pxr::SdfAssetPath>()) {
+            // A path that does not resolve is kept as authored, for MoonRay to report.
             const pxr::SdfAssetPath& assetPath = val.UncheckedGet<pxr::SdfAssetPath>();
-            _set(sceneObj, attribute, assetPath.GetResolvedPath());
-            return;
+            const std::string& resolved = assetPath.GetResolvedPath();
+            _set(sceneObj, attribute, resolved.empty() ? assetPath.GetAssetPath() : resolved);
+            _clearBinding(sceneObj,attribute);
+            return true;
         }
-        if (_setAttributeRef<String, std::string>(sceneObj, attribute, val)) return;
-        if (_setAttributeRef<String, pxr::TfToken>(sceneObj, attribute, val)) return;
+        if (_setAttributeRef<String, std::string>(sceneObj, attribute, val)) return true;
+        if (_setAttributeRef<String, pxr::TfToken>(sceneObj, attribute, val)) return true;
         break;
     case TYPE_RGB:
-        if (_setAttributeRef<Rgb, pxr::GfVec3f>(sceneObj, attribute, val)) return;
-        if (_setAttributeRef<Rgb, pxr::GfVec4f>(sceneObj, attribute, val)) return; // in seaside scene preview shaders
+        if (_setAttributeRef<Rgb, pxr::GfVec3f>(sceneObj, attribute, val)) return true;
+        if (_setAttributeRef<Rgb, pxr::GfVec4f>(sceneObj, attribute, val)) return true; // in seaside scene preview shaders
         break;
     case TYPE_RGBA:
-        if (_setAttributeRef<Rgba, pxr::GfVec4f>(sceneObj, attribute, val)) return;
+        if (_setAttributeRef<Rgba, pxr::GfVec4f>(sceneObj, attribute, val)) return true;
         break;
     case TYPE_VEC2F:
-        if (_setAttributeRef<Vec2f, pxr::GfVec2f>(sceneObj, attribute, val)) return;
+        if (_setAttributeRef<Vec2f, pxr::GfVec2f>(sceneObj, attribute, val)) return true;
         break;
     case TYPE_VEC2D:
-        if (_setAttributeRef<Vec2d, pxr::GfVec2d>(sceneObj, attribute, val)) return;
+        if (_setAttributeRef<Vec2d, pxr::GfVec2d>(sceneObj, attribute, val)) return true;
         break;
     case TYPE_VEC3F:
-        if (_setAttributeRef<Vec3f, pxr::GfVec3f>(sceneObj, attribute, val)) return;
+        if (_setAttributeRef<Vec3f, pxr::GfVec3f>(sceneObj, attribute, val)) return true;
         break;
     case TYPE_VEC3D:
-        if (_setAttributeRef<Vec3d, pxr::GfVec3d>(sceneObj, attribute, val)) return;
-        if (_setAttribute<Vec3d, pxr::GfVec3f>(sceneObj, attribute, val)) return; // Sdf forces 3d attributes to be 3f
+        if (_setAttributeRef<Vec3d, pxr::GfVec3d>(sceneObj, attribute, val)) return true;
+        if (_setAttribute<Vec3d, pxr::GfVec3f>(sceneObj, attribute, val)) return true; // Sdf forces 3d attributes to be 3f
         break;
     case TYPE_VEC4F:
-        if (_setAttributeRef<Vec4f, pxr::GfVec4f>(sceneObj, attribute, val)) return;
+        if (_setAttributeRef<Vec4f, pxr::GfVec4f>(sceneObj, attribute, val)) return true;
         break;
     case TYPE_VEC4D:
-        if (_setAttributeRef<Vec4d, pxr::GfVec4d>(sceneObj, attribute, val)) return;
+        if (_setAttributeRef<Vec4d, pxr::GfVec4d>(sceneObj, attribute, val)) return true;
         break;
     case TYPE_MAT3F:
-        if (_setAttributeRef<Mat3f, pxr::GfMatrix3f>(sceneObj, attribute, val)) return;
-        if (_setAttribute<Mat3f, pxr::GfMatrix3d>(sceneObj, attribute, val)) return;
+        if (_setAttributeRef<Mat3f, pxr::GfMatrix3f>(sceneObj, attribute, val)) return true;
+        if (_setAttribute<Mat3f, pxr::GfMatrix3d>(sceneObj, attribute, val)) return true;
         break;
     case TYPE_MAT3D:
-        if (_setAttributeRef<Mat3d, pxr::GfMatrix3d>(sceneObj, attribute, val)) return;
+        if (_setAttributeRef<Mat3d, pxr::GfMatrix3d>(sceneObj, attribute, val)) return true;
         break;
     case TYPE_MAT4F:
-        if (_setAttributeRef<Mat4f, pxr::GfMatrix4f>(sceneObj, attribute, val)) return;
+        if (_setAttributeRef<Mat4f, pxr::GfMatrix4f>(sceneObj, attribute, val)) return true;
         break;
     case TYPE_MAT4D:
-        if (_setAttributeRef<Mat4d, pxr::GfMatrix4d>(sceneObj, attribute, val)) return;
+        if (_setAttributeRef<Mat4d, pxr::GfMatrix4d>(sceneObj, attribute, val)) return true;
         break;
     case TYPE_SCENE_OBJECT:
         // not supported yet
         break;
     case TYPE_BOOL_VECTOR:
-        if (_setAttribute<BoolVector, pxr::VtArray<bool>>(sceneObj, attribute, val)) return;
+        if (_setAttribute<BoolVector, pxr::VtArray<bool>>(sceneObj, attribute, val)) return true;
         break;
     case TYPE_INT_VECTOR:
-        if (_setAttribute<IntVector, pxr::VtArray<int>>(sceneObj, attribute, val)) return;
+        if (_setAttribute<IntVector, pxr::VtArray<int>>(sceneObj, attribute, val)) return true;
         break;
     case TYPE_LONG_VECTOR:
-        if (_setAttribute<LongVector, pxr::VtArray<long>>(sceneObj, attribute, val)) return;
+        if (_setAttribute<LongVector, pxr::VtArray<long>>(sceneObj, attribute, val)) return true;
         break;
     case TYPE_FLOAT_VECTOR:
-        if (_setAttribute<FloatVector, pxr::VtArray<float>>(sceneObj, attribute, val)) return;
+        if (_setAttribute<FloatVector, pxr::VtArray<float>>(sceneObj, attribute, val)) return true;
         break;
     case TYPE_DOUBLE_VECTOR:
-        if (_setAttribute<DoubleVector, pxr::VtArray<double>>(sceneObj, attribute, val)) return;
+        if (_setAttribute<DoubleVector, pxr::VtArray<double>>(sceneObj, attribute, val)) return true;
         break;
     case TYPE_STRING_VECTOR:
-        if (_setAttribute<StringVector, pxr::VtArray<std::string>>(sceneObj, attribute, val)) return;
+        if (_setAttribute<StringVector, pxr::VtArray<std::string>>(sceneObj, attribute, val)) return true;
         break;
     case TYPE_RGB_VECTOR:
-        if (_setAttribute<RgbVector, pxr::VtArray<pxr::GfVec3f>>(sceneObj, attribute, val)) return;
+        if (_setAttribute<RgbVector, pxr::VtArray<pxr::GfVec3f>>(sceneObj, attribute, val)) return true;
         break;
     case TYPE_RGBA_VECTOR:
-        if (_setAttribute<RgbaVector, pxr::VtArray<pxr::GfVec4f>>(sceneObj, attribute, val)) return;
+        if (_setAttribute<RgbaVector, pxr::VtArray<pxr::GfVec4f>>(sceneObj, attribute, val)) return true;
         break;
     case TYPE_VEC2F_VECTOR:
-        if (_setAttribute<Vec2fVector, pxr::VtArray<pxr::GfVec2f>>(sceneObj, attribute, val)) return;
+        if (_setAttribute<Vec2fVector, pxr::VtArray<pxr::GfVec2f>>(sceneObj, attribute, val)) return true;
         break;
     case TYPE_VEC2D_VECTOR:
-        if (_setAttribute<Vec2dVector, pxr::VtArray<pxr::GfVec2d>>(sceneObj, attribute, val)) return;
+        if (_setAttribute<Vec2dVector, pxr::VtArray<pxr::GfVec2d>>(sceneObj, attribute, val)) return true;
         break;
     case TYPE_VEC3F_VECTOR:
-        if (_setAttribute<Vec3fVector, pxr::VtArray<pxr::GfVec3f>>(sceneObj, attribute, val)) return;
+        if (_setAttribute<Vec3fVector, pxr::VtArray<pxr::GfVec3f>>(sceneObj, attribute, val)) return true;
         break;
     case TYPE_VEC3D_VECTOR:
-        if (_setAttribute<Vec3dVector, pxr::VtArray<pxr::GfVec3d>>(sceneObj, attribute, val)) return;
+        if (_setAttribute<Vec3dVector, pxr::VtArray<pxr::GfVec3d>>(sceneObj, attribute, val)) return true;
         break;
     case TYPE_VEC4F_VECTOR:
-        if (_setAttribute<Vec4fVector, pxr::VtArray<pxr::GfVec4f>>(sceneObj, attribute, val)) return;
+        if (_setAttribute<Vec4fVector, pxr::VtArray<pxr::GfVec4f>>(sceneObj, attribute, val)) return true;
         break;
     case TYPE_VEC4D_VECTOR:
-        if (_setAttribute<Vec4dVector, pxr::VtArray<pxr::GfVec4d>>(sceneObj, attribute, val)) return;
+        if (_setAttribute<Vec4dVector, pxr::VtArray<pxr::GfVec4d>>(sceneObj, attribute, val)) return true;
         break;
     case TYPE_MAT3F_VECTOR:
-        if (_setAttribute<std::vector<Mat3f>, pxr::VtArray<pxr::GfMatrix3f>>(sceneObj, attribute, val)) return;
+        if (_setAttribute<std::vector<Mat3f>, pxr::VtArray<pxr::GfMatrix3f>>(sceneObj, attribute, val)) return true;
         break;
     case TYPE_MAT3D_VECTOR:
-        if (_setAttribute<std::vector<Mat3d>, pxr::VtArray<pxr::GfMatrix3d>>(sceneObj, attribute, val)) return;
+        if (_setAttribute<std::vector<Mat3d>, pxr::VtArray<pxr::GfMatrix3d>>(sceneObj, attribute, val)) return true;
         break;
     case TYPE_MAT4F_VECTOR:
-        if (_setAttribute<Mat4fVector, pxr::VtArray<pxr::GfMatrix4f>>(sceneObj, attribute, val)) return;
+        if (_setAttribute<Mat4fVector, pxr::VtArray<pxr::GfMatrix4f>>(sceneObj, attribute, val)) return true;
         break;
     case TYPE_MAT4D_VECTOR:
-        if (_setAttribute<Mat4dVector, pxr::VtArray<pxr::GfMatrix4d>>(sceneObj, attribute, val)) return;
+        if (_setAttribute<Mat4dVector, pxr::VtArray<pxr::GfMatrix4d>>(sceneObj, attribute, val)) return true;
         break;
     case TYPE_SCENE_OBJECT_VECTOR:
     case TYPE_SCENE_OBJECT_INDEXABLE:
@@ -338,8 +350,8 @@ ValueConverter::setAttribute(SceneObject* sceneObj, const Attribute* attribute, 
     case TYPE_UNKNOWN:
         break;
     }
-    Logger::error(sceneObj->getName(), '.', attribute->getName(),
-                  ": cannot convert ", val.GetTypeName(), " to ", attributeTypeName(attribute->getType()));
+    *rejection = std::string("cannot convert ") + val.GetTypeName() + " to " + attributeTypeName(attribute->getType());
+    return false;
 }
 
 void
@@ -376,11 +388,14 @@ void _setUnit(SceneObject* sceneObj, const Attribute* attr)
      }
 }
 
-void ValueConverter::setBinding(SceneObject* sceneObj, const Attribute* attr, SceneObject* binding)
+bool ValueConverter::setBinding(SceneObject* sceneObj, const Attribute* attr, SceneObject* binding)
 {
+    if (!attr->isBindable()) {
+        return false;
+    }
     _setUnit(sceneObj,attr);
-    if (attr->isBindable())
-        sceneObj->setBinding(attr->getName(),binding);
+    sceneObj->setBinding(attr->getName(),binding);
+    return true;
 }
 
 }
