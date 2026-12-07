@@ -558,8 +558,14 @@ Material::get(
             return;
         }
         if (mtlPrim->isEnabled()) {
-            layerAssignment.mMaterial = mtlPrim->getMaterial(renderDelegate, sceneDelegate, geom);
-            layerAssignment.mDisplacement = mtlPrim->getDisplacement(renderDelegate, sceneDelegate, geom);
+            if (volume) {
+                // A surface material on a volume prim shades its bounding box as an opaque surface.
+                layerAssignment.mMaterial = nullptr;
+                layerAssignment.mDisplacement = nullptr;
+            } else {
+                layerAssignment.mMaterial = mtlPrim->getMaterial(renderDelegate, sceneDelegate, geom);
+                layerAssignment.mDisplacement = mtlPrim->getDisplacement(renderDelegate, sceneDelegate, geom);
+            }
             layerAssignment.mVolumeShader = mtlPrim->getVolumeShader(renderDelegate, sceneDelegate, geom);
             return;
         }

@@ -47,6 +47,7 @@
             "fps": 12,
             "traceThreshold": -1,
             "imageEncoding": 3,
+            "packTilePrecision": "full32",
             "machineId": "$arrayIndex",
             "numMachines": "$arrayNumber",
             "sendLogMessages": false,
@@ -85,6 +86,7 @@
             "fps": 12,
             "traceThreshold": -1,
             "imageEncoding": 3,
+            "packTilePrecision": "full32",
             "initialCredit": 2,
             "sendCredit": true,
             "requirements": {
