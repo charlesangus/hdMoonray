@@ -294,6 +294,13 @@ public:
     bool isHoudini() const { return mIsHoudini; }
     bool getDisableLighting() const { return mDisableLighting; }
     void setDisableLighting(bool v);
+
+    // While on, only camera rays are traced, with presence continuation and volume transmittance:
+    // no light, BSDF, indirect, volume scattering or subsurface samples. That gives the alpha and
+    // depths of every render output but no light. Turning it off puts back the scene variables it
+    // changed, as they were when it was turned on.
+    void setCameraRaysOnly(bool on);
+    bool getCameraRaysOnly() const { return mCameraRaysOnlySaved.has_value(); }
     bool getCullBackfaces() const { return mCullBackfaces; }
     void setCullBackfaces(bool v);
     bool getDecodeNormals() const { return mDecodeNormals; }
@@ -379,6 +386,15 @@ private:
     pxr::HdRenderSettingDescriptorList mRenderSettingDescriptors;
 
     bool mDisableLighting = false;
+    // The scene variables setCameraRaysOnly() changed, as they were before; empty while it is off.
+    struct CameraRaysOnlySaved {
+        int lightSamples = 0;
+        int bsdfSamples = 0;
+        int maxDepth = 0;
+        int maxVolumeDepth = 0;
+        bool enableSubsurface = false;
+    };
+    std::optional<CameraRaysOnlySaved> mCameraRaysOnlySaved;
     bool mCullBackfaces = false;
     bool mDecodeNormals = false;
     bool mDecodeNormalsChanged = false;

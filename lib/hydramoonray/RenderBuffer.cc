@@ -145,6 +145,37 @@ deepAovName()
     return name;
 }
 
+namespace {
+
+// Whether aovSettings, a deep output's, ask for the opacity-only set.
+bool
+deepContentIsOpacity(const pxr::HdAovSettingsMap& aovSettings)
+{
+    const auto content = aovSettings.find(pxr::TfToken(kHydraDeepAovSettingContent));
+    if (content == aovSettings.end()) {
+        return false;
+    }
+    const pxr::VtValue& value = content->second;
+    return (value.IsHolding<std::string>() && value.UncheckedGet<std::string>() == kHydraDeepAovContentOpacity) ||
+        (value.IsHolding<pxr::TfToken>() && value.UncheckedGet<pxr::TfToken>() == pxr::TfToken(kHydraDeepAovContentOpacity));
+}
+
+}
+
+bool
+RenderBuffer::onlyOpacityRead(const pxr::HdRenderPassAovBindingVector& bindings)
+{
+    for (const pxr::HdRenderPassAovBinding& binding : bindings) {
+        if (binding.aovName != deepAovName()) {
+            continue;
+        }
+        const auto flatUnread = binding.aovSettings.find(pxr::TfToken(kHydraDeepAovSettingFlatUnread));
+        return deepContentIsOpacity(binding.aovSettings) && flatUnread != binding.aovSettings.end() &&
+            flatUnread->second.IsHolding<bool>() && flatUnread->second.UncheckedGet<bool>();
+    }
+    return false;
+}
+
 // An HdAovDescriptor contains the format and multiSampled values passed to Allocate(), and the
 // clearValue and aovSettings passed in aovBinding of Bind().
 pxr::HdAovDescriptor
@@ -313,10 +344,7 @@ RenderBuffer::bind(const pxr::HdRenderPassAovBinding& aovBinding, const Camera* 
                 // A file mixing deep and flat outputs is written as neither.
                 ro.setFileName("/tmp/scene_deep.exr");
                 ro.setOutputType("deep");
-                const pxr::VtValue content = aovSettings[pxr::TfToken(kHydraDeepAovSettingContent)];
-                const bool opacityOnly = content.IsHolding<std::string>() &&
-                    content.UncheckedGet<std::string>() == kHydraDeepAovContentOpacity;
-                ro.setResult(opacityOnly ? RO::RESULT_ALPHA : RO::RESULT_BEAUTY);
+                ro.setResult(deepContentIsOpacity(aovSettings) ? RO::RESULT_ALPHA : RO::RESULT_BEAUTY);
 
                 // The default OpenDCX format renders an 8x8 subpixel grid without a pixel filter, which
                 // changes the beauty, and Natron drops its masks.

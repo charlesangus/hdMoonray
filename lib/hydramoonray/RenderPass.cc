@@ -188,6 +188,9 @@ RenderPass::_Execute(const pxr::HdRenderPassStateSharedPtr& renderPassState,
         buffer->bind(aovBinding, camera);      
     }
 
+    // An output that needs only alpha and depths is drawn from camera rays alone.
+    renderDelegate.setCameraRaysOnly(RenderBuffer::onlyOpacityRead(aovBindings));
+
     if (renderDelegate.renderer().isUpdateActive()) {      
         mDeferIsConverged = false;
     }

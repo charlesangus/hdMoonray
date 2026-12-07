@@ -60,6 +60,9 @@ public:
     // hdMoonray api:
     static pxr::HdAovDescriptor getAovDescriptor(pxr::TfToken const& name);
     void bind(const pxr::HdRenderPassAovBinding&, const Camera*);
+    // Whether the deep output among bindings asks for opacity only and the host reads no pixel of
+    // the flat outputs bound beside it, so that no output needs light.
+    static bool onlyOpacityRead(const pxr::HdRenderPassAovBindingVector& bindings);
 
 private:
     void _Deallocate() override;

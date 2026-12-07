@@ -43,6 +43,10 @@
 // that does not know the key gives the full set, and the host drops what it did not ask for.
 #define kHydraDeepAovSettingContent "deepContent"
 #define kHydraDeepAovContentOpacity "opacity"
+// The aovSettings key of the "deep" AOV that, set to true, says the host reads no pixel of the flat AOVs bound beside
+// it: they are bound only to name the per-sample AOVs. A delegate that draws its flat AOVs in a pass of their own may
+// skip that pass; one that does not know the key draws them all the same.
+#define kHydraDeepAovSettingFlatUnread "deepFlatUnread"
 
 NATRON_NAMESPACE_ENTER
 
