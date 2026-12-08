@@ -567,6 +567,11 @@ Material::get(
                 layerAssignment.mDisplacement = mtlPrim->getDisplacement(renderDelegate, sceneDelegate, geom);
             }
             layerAssignment.mVolumeShader = mtlPrim->getVolumeShader(renderDelegate, sceneDelegate, geom);
+            // mcrt dereferences a volume prim's volume shader unchecked, and a material may have
+            // no volume terminal or one whose shader failed to build.
+            if (volume and not layerAssignment.mVolumeShader) {
+                layerAssignment.mVolumeShader = renderDelegate.defaultVolumeShader();
+            }
             return;
         }
     }
