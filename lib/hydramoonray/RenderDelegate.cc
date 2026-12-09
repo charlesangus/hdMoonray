@@ -35,6 +35,7 @@
 #include <scene_rdl2/scene/rdl2/LightSet.h>
 #include <scene_rdl2/scene/rdl2/Map.h>
 #include <scene_rdl2/scene/rdl2/Material.h>
+#include <scene_rdl2/scene/rdl2/SceneVariables.h>
 #include <scene_rdl2/scene/rdl2/ShadowSet.h>
 #include <scene_rdl2/scene/rdl2/VolumeShader.h>
 
@@ -444,11 +445,52 @@ RenderDelegate::getRendererApplySettings()
     unsigned v = GetRenderSettingsVersion();
     if (v != mPreviousRenderSettings) {
         mPreviousRenderSettings = v;
+        // The settings apply over the user's scene variables, and what they set is what is put back
+        // when camera rays only ends.
+        const bool cameraRaysOnly = getCameraRaysOnly();
+        setCameraRaysOnly(false);
         mRenderSettings.apply(); // cannot be called before renderer exists
         mRenderer->applySettings(mRenderSettings);
         mRenderer->setIsHoudini(isHoudini());
+        setCameraRaysOnly(cameraRaysOnly);
     }
     return *mRenderer;
+}
+
+void
+RenderDelegate::setCameraRaysOnly(bool on)
+{
+    if (on == getCameraRaysOnly()) {
+        return; // the scene is left untouched, so a render under way is not restarted
+    }
+    scene_rdl2::rdl2::SceneVariables& sv = acquireSceneContext().getSceneVariables();
+    UpdateGuard guard(sv);
+    if (on) {
+        CameraRaysOnlySaved saved;
+        saved.lightSamples = sv.get(sv.sLightSamplesSqrt);
+        saved.bsdfSamples = sv.get(sv.sBsdfSamplesSqrt);
+        saved.maxDepth = sv.get(sv.sMaxDepth);
+        saved.maxVolumeDepth = sv.get(sv.sMaxVolumeDepth);
+        saved.enableSubsurface = sv.get(sv.sEnableSSS);
+        mCameraRaysOnlySaved = saved;
+        // No direct light and no BSDF sample, so no shadow ray and no bounce. A hit's alpha comes
+        // from its presence, whose continuation rays max_presence_depth still bounds, and a
+        // volume's from the transmittance its ray march gives whatever max_volume_depth is: that
+        // only bounds the scattering, which needs light.
+        sv.set(sv.sLightSamplesSqrt, 0);
+        sv.set(sv.sBsdfSamplesSqrt, 0);
+        sv.set(sv.sMaxDepth, 0);
+        sv.set(sv.sMaxVolumeDepth, 0);
+        sv.set(sv.sEnableSSS, false);
+    } else {
+        const CameraRaysOnlySaved& saved = *mCameraRaysOnlySaved;
+        sv.set(sv.sLightSamplesSqrt, saved.lightSamples);
+        sv.set(sv.sBsdfSamplesSqrt, saved.bsdfSamples);
+        sv.set(sv.sMaxDepth, saved.maxDepth);
+        sv.set(sv.sMaxVolumeDepth, saved.maxVolumeDepth);
+        sv.set(sv.sEnableSSS, saved.enableSubsurface);
+        mCameraRaysOnlySaved.reset();
+    }
 }
 
 static bool

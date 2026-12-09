@@ -7,9 +7,12 @@
 #include <pxr/imaging/hd/aov.h>
 #include <pxr/base/gf/vec4f.h>
 
+#include <memory>
+
 #include "PixelData.h"
 
 namespace scene_rdl2 {namespace rdl2 { class RenderOutput; } }
+namespace Natron { struct HydraDeepBuffer; }
 
 namespace hdMoonray {
 
@@ -51,9 +54,15 @@ public:
     void Unmap() override { mMappers--; }
     bool IsMapped() const override { return mMappers.load() != 0; }
 
+    /// The Natron::HydraDeepBuffer of the latest complete render for the "deep" AOV, once there is one.
+    pxr::VtValue GetResource(bool multiSampled) const override;
+
     // hdMoonray api:
     static pxr::HdAovDescriptor getAovDescriptor(pxr::TfToken const& name);
     void bind(const pxr::HdRenderPassAovBinding&, const Camera*);
+    // Whether the deep output among bindings asks for opacity only and the host reads no pixel of
+    // the flat outputs bound beside it, so that no output needs light.
+    static bool onlyOpacityRead(const pxr::HdRenderPassAovBindingVector& bindings);
 
 private:
     void _Deallocate() override;
@@ -67,6 +76,7 @@ private:
     scene_rdl2::rdl2::RenderOutput* mMoreOutputs[INSTANCE_NESTING] = {0};
 
     bool isDepth() const { return mDepth; }
+    bool isDeep() const { return mDeep; }
     bool isBeauty() const { return not mRenderOutput; }
 
     // true after bind() is called
@@ -76,6 +86,9 @@ private:
     // data for Resolve() post-processing:
     pxr::TfToken mAovName;
     bool mDepth = false;
+    bool mDeep = false;
+    std::shared_ptr<Natron::HydraDeepBuffer> mDeepBuffer;
+    unsigned mDeepActivity = ~0u;
     float mNear = 1;
     float mFar = 2;
     alignas(16) pxr::GfVec4f clearValue{0};

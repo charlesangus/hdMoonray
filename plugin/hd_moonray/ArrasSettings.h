@@ -27,6 +27,7 @@ public:
     bool getReconnectRequired() { return mReconnectRequired; }
     void clearReconnectRequired() { mReconnectRequired = false; }
     int getMaxConnectRetries() { return mMaxConnectRetries; }
+    bool isMultiHost() const { return !mLocalMode && mHostCount > 1; }
     mcrt_dataio::ClientReceiverFb::DenoiseMode getDenoiseMode() const { return mDenoiseMode; }
     mcrt_dataio::ClientReceiverFb::DenoiseEngine getDenoiseEngine() const {return mDenoiseEngine; }
     arras4::log::Logger::Level getLogLevel()

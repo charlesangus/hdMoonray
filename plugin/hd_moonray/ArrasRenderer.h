@@ -8,8 +8,12 @@
 #include <hydramoonray/Renderer.h>
 
 #include <mcrt_dataio/client/receiver/ClientReceiverFb.h>
+#include <mcrt_messages/DeepFrame.h>
 #include <sdk/sdk.h>
 #include <atomic>
+#include <memory>
+#include <mutex>
+#include <vector>
 
 namespace scene_rdl2 {namespace rdl2 { class RenderOutput; } }
 
@@ -44,6 +48,7 @@ public:
     bool allocate(scene_rdl2::rdl2::RenderOutput*, PixelData&, const PixelSize&) override;
     bool resolve(scene_rdl2::rdl2::RenderOutput*, PixelData&) override;
     void deallocate(scene_rdl2::rdl2::RenderOutput*, PixelData&) override;
+    bool resolveDeep(scene_rdl2::rdl2::RenderOutput*, Natron::HydraDeepBuffer&, unsigned& activity) override;
 
     void applySettings(const RenderSettings&) override;
 
@@ -57,6 +62,12 @@ private:
      // Called when messages are received from the renderer
     void messageHandler(const arras4::api::Message& msg);
     static void logComputationErrors(const std::string& comment);
+    // Called with mMutex held.
+    void receiveDeepFrame(const mcrt::DeepFrame& band);
+    void assembleDeepFrame();
+    // Drops the deep frame being received and its later bands; the frame completes without deep.
+    void rejectDeepFrame();
+    void publishDeepFrame(std::shared_ptr<const Natron::HydraDeepBuffer> deep);
 
     // Called whenever an exception is thrown.
     void exceptionHandler(const std::exception& e);
@@ -112,6 +123,34 @@ private:
 
     // number of successive connection failures
     int mFailedConnects{0};
+
+    // Whether the scene has a deep output the computation sends, which completes a frame only once it is in.
+    std::atomic<bool> mDeepExpected{false};
+    // Whether the deep frame of the latest update is in.
+    std::atomic<bool> mDeepReceived{false};
+
+    // The deep frame being received, guarded by mMutex.
+    struct DeepBand {
+        uint32_t mRowBegin = 0;
+        uint32_t mRowEnd = 0;
+        std::vector<uint32_t> mCounts;
+        std::vector<float> mSamples;
+    };
+    uint32_t mDeepFrameId{0};
+    uint32_t mDeepWidth{0};
+    uint32_t mDeepHeight{0};
+    std::vector<std::string> mDeepChannelNames;
+    std::vector<DeepBand> mDeepBands;
+    std::vector<bool> mDeepBandReceived;
+    uint32_t mDeepBandsReceived{0};
+    bool mDeepFrameRejected{false};
+    uint32_t mDeepRejectedFrameId{0};
+
+    // The latest complete deep frame, or none, and a number that changes with it. Kept apart from mMutex,
+    // which connect() can hold for a whole connect timeout.
+    std::mutex mDeepMutex;
+    std::shared_ptr<const Natron::HydraDeepBuffer> mDeep;
+    unsigned mDeepActivity{0};
 
     ArrasSettings mSettings;
     mcrt_dataio::ClientReceiverFb::DenoiseMode mCurrentDenoiseMode;

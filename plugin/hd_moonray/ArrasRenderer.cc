@@ -11,7 +11,9 @@
 #include <mcrt_messages/RDLMessage.h>
 #include <mcrt_messages/CreditUpdate.h>
 #include <mcrt_messages/RenderMessages.h>
+#include <hydramoonray/natron/HydraDeepBuffer.h>
 
+#include <algorithm>
 #include <iostream>
 #include <sstream>
 
@@ -246,8 +248,196 @@ ArrasRenderer::messageHandler(const arras4::api::Message& msg)
             Logger::error("Credit message send failed: ",ex.what());
             hdmLogArras("creditSendFailed");
         }
+    } else if (msg.classId() == mcrt::DeepFrame::ID) {
+        receiveDeepFrame(*msg.contentAs<mcrt::DeepFrame>());
     }
     hdmLogArras("endMessageHandler");
+}
+
+// A new layout needs the assembly below to change with it.
+static_assert(Natron::HydraDeepBuffer::kLayoutVersion == 1, "HydraDeepBuffer layout changed");
+
+namespace {
+
+// The number of samples a band's counts describe, or false if their sum overflows.
+bool
+countSum(const std::vector<uint32_t>& counts, uint64_t& sum)
+{
+    sum = 0;
+    for (uint32_t c : counts) {
+        if (__builtin_add_overflow(sum, uint64_t(c), &sum)) return false;
+    }
+    return true;
+}
+
+// Whether a band's counts cover its rows of a width-wide frame and its samples hold exactly what they count.
+bool
+bandIsConsistent(uint32_t width, size_t channelCount, uint32_t rowBegin, uint32_t rowEnd,
+                 const std::vector<uint32_t>& counts, const std::vector<float>& samples, uint64_t& sampleCount)
+{
+    uint64_t floats = 0;
+    return channelCount > 0 && rowBegin < rowEnd && counts.size() == uint64_t(width) * (rowEnd - rowBegin) &&
+           countSum(counts, sampleCount) && !__builtin_mul_overflow(sampleCount, uint64_t(channelCount), &floats) &&
+           floats == samples.size();
+}
+
+} // namespace
+
+void
+ArrasRenderer::receiveDeepFrame(const mcrt::DeepFrame& band)
+{
+    // Bands of a render an update has superseded.
+    if (band.mFrameId < mLatestUpdateFrameId) return;
+    if (mDeepFrameRejected && band.mFrameId == mDeepRejectedFrameId) return;
+
+    if (band.mBandCount == 0) {
+        Logger::info("Received a frame without deep for frame id ", band.mFrameId);
+        mDeepBands.clear();
+        publishDeepFrame(nullptr);
+        mDeepReceived = true;
+        return;
+    }
+
+    if (band.mFrameId != mDeepFrameId || band.mBandCount != mDeepBands.size() || band.mWidth != mDeepWidth ||
+        band.mHeight != mDeepHeight || band.mChannelNames != mDeepChannelNames) {
+        mDeepFrameId = band.mFrameId;
+        mDeepWidth = band.mWidth;
+        mDeepHeight = band.mHeight;
+        mDeepChannelNames = band.mChannelNames;
+        mDeepBands.assign(band.mBandCount, DeepBand());
+        mDeepBandReceived.assign(band.mBandCount, false);
+        mDeepBandsReceived = 0;
+    }
+    if (band.mBandIndex >= mDeepBands.size() || mDeepBandReceived[band.mBandIndex]) {
+        Logger::error("Deep frame ", band.mFrameId, ": unexpected band ", band.mBandIndex, " of ", band.mBandCount);
+        return;
+    }
+
+    uint64_t sampleCount = 0;
+    if (band.mRowEnd > mDeepHeight ||
+        !bandIsConsistent(mDeepWidth, mDeepChannelNames.size(), band.mRowBegin, band.mRowEnd, band.mCounts,
+                          band.mSamples, sampleCount)) {
+        Logger::error("Deep frame ", band.mFrameId, ": band ", band.mBandIndex, " of ", band.mBandCount,
+                      " does not match its counts or rows");
+        rejectDeepFrame();
+        return;
+    }
+
+    DeepBand& stored = mDeepBands[band.mBandIndex];
+    stored.mRowBegin = band.mRowBegin;
+    stored.mRowEnd = band.mRowEnd;
+    stored.mCounts = band.mCounts;
+    stored.mSamples = band.mSamples;
+    mDeepBandReceived[band.mBandIndex] = true;
+    if (++mDeepBandsReceived == mDeepBands.size()) {
+        assembleDeepFrame();
+    }
+}
+
+void
+ArrasRenderer::rejectDeepFrame()
+{
+    mDeepFrameRejected = true;
+    mDeepRejectedFrameId = mDeepFrameId;
+    mDeepBands.clear();
+    publishDeepFrame(nullptr);
+    mDeepReceived = true;
+}
+
+void
+ArrasRenderer::assembleDeepFrame()
+{
+    const size_t channelCount = mDeepChannelNames.size();
+    uint32_t nextRow = 0;
+    uint64_t total = 0;
+    for (const DeepBand& band : mDeepBands) {
+        if (band.mRowBegin != nextRow) {
+            Logger::error("Deep frame ", mDeepFrameId, ": its bands leave a gap at row ", nextRow);
+            rejectDeepFrame();
+            return;
+        }
+        uint64_t bandSamples = 0;
+        if (band.mRowEnd > mDeepHeight || !bandIsConsistent(mDeepWidth, channelCount, band.mRowBegin, band.mRowEnd,
+                                                             band.mCounts, band.mSamples, bandSamples)) {
+            Logger::error("Deep frame ", mDeepFrameId, ": the band at row ", nextRow, " does not match its counts");
+            rejectDeepFrame();
+            return;
+        }
+        nextRow = band.mRowEnd;
+        total += bandSamples;
+    }
+    if (nextRow != mDeepHeight) {
+        Logger::error("Deep frame ", mDeepFrameId, ": its bands end at row ", nextRow, " of ", mDeepHeight);
+        rejectDeepFrame();
+        return;
+    }
+
+    // The bands run from the bottom row, as HydraDeepBuffer's pixels do.
+    auto samples = std::make_shared<Natron::HydraDeepSamples>();
+    const size_t pixels = size_t(mDeepWidth) * mDeepHeight;
+    samples->sampleCounts.reserve(pixels);
+    samples->offsets.reserve(pixels);
+    samples->channels.assign(channelCount, std::vector<float>(total));
+    uint64_t offset = 0;
+    for (DeepBand& band : mDeepBands) {
+        const size_t bandSamples = band.mSamples.size() / channelCount;
+        if (offset > total || bandSamples > total - offset) {
+            Logger::error("Deep frame ", mDeepFrameId, ": the band at row ", band.mRowBegin,
+                          " overruns the frame's samples");
+            rejectDeepFrame();
+            return;
+        }
+        for (size_t c = 0; c < channelCount; ++c) {
+            float* out = samples->channels[c].data() + offset;
+            for (size_t s = 0; s < bandSamples; ++s) {
+                out[s] = band.mSamples[s * channelCount + c];
+            }
+        }
+        const uint64_t bandEnd = offset + bandSamples;
+        for (uint32_t count : band.mCounts) {
+            samples->sampleCounts.push_back(count);
+            samples->offsets.push_back(offset);
+            offset += count;
+        }
+        if (offset != bandEnd) {
+            Logger::error("Deep frame ", mDeepFrameId, ": the band at row ", band.mRowBegin,
+                          " counts other than its samples");
+            rejectDeepFrame();
+            return;
+        }
+        band = DeepBand();
+    }
+    mDeepBands.clear();
+
+    auto deep = std::make_shared<Natron::HydraDeepBuffer>();
+    deep->width = mDeepWidth;
+    deep->height = mDeepHeight;
+    deep->channelNames = mDeepChannelNames;
+    deep->samples = samples;
+    Logger::info("Received deep frame id ", mDeepFrameId, ": ", mDeepWidth, "x", mDeepHeight, ", ", total,
+                 " samples of ", channelCount, " channels");
+    publishDeepFrame(deep);
+    mDeepReceived = true;
+}
+
+void
+ArrasRenderer::publishDeepFrame(std::shared_ptr<const Natron::HydraDeepBuffer> deep)
+{
+    {
+        std::lock_guard<std::mutex> guard(mDeepMutex);
+        mDeep = std::move(deep);
+        ++mDeepActivity;
+    }
+}
+
+bool
+ArrasRenderer::resolveDeep(scene_rdl2::rdl2::RenderOutput*, Natron::HydraDeepBuffer& deep, unsigned& activity)
+{
+    std::lock_guard<std::mutex> guard(mDeepMutex);
+    if (activity == mDeepActivity) return false;
+    deep = mDeep ? *mDeep : Natron::HydraDeepBuffer();
+    activity = mDeepActivity;
+    return true;
 }
 
 void 
@@ -476,6 +666,18 @@ ArrasRenderer::endUpdate()
         mFirstMessageSent = true; // we've now sent the first message
         mFrameComplete = false;   // we don't have a complete render of the last update...
 
+        // A merged multi-host render carries no deep.
+        bool deepExpected = false;
+        if (!mSettings.isMultiHost()) {
+            for (const scene_rdl2::rdl2::RenderOutput* ro : mSceneContext->getAllRenderOutputs()) {
+                deepExpected = deepExpected || (ro->getActive() && ro->getOutputType() == "deep");
+            }
+        }
+        mDeepExpected = deepExpected;
+        mDeepReceived = false;
+        mDeepBands.clear();
+        publishDeepFrame(nullptr);
+
         mUpdateActive = false;
         hdmLogArras("endSendUpdate");
     } // drop the lock before doing commit
@@ -491,7 +693,7 @@ ArrasRenderer::isFrameComplete() const
     // Asks whether the current image in mFbReceiver is a complete render of the last update sent
     // out. Sending a new update sets this immediately to false, until a new image comes in that
     // completes the render of the new update.
-    return !mUpdateActive && mFrameComplete;
+    return !mUpdateActive && mFrameComplete && (!mDeepExpected || mDeepReceived);
 }
 
 }

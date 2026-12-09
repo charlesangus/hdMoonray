@@ -6,6 +6,7 @@
 #include "Camera.h"
 #include "ValueConverter.h"
 #include "HdmLog.h"
+#include "natron/HydraDeepBuffer.h"
 
 #include <scene_rdl2/scene/rdl2/SceneContext.h>
 #include <scene_rdl2/scene/rdl2/SceneVariables.h>
@@ -137,11 +138,53 @@ namespace hdMoonray {
 
 using scene_rdl2::logging::Logger;
 
+const pxr::TfToken&
+deepAovName()
+{
+    static const pxr::TfToken name("deep");
+    return name;
+}
+
+namespace {
+
+// Whether aovSettings, a deep output's, ask for the opacity-only set.
+bool
+deepContentIsOpacity(const pxr::HdAovSettingsMap& aovSettings)
+{
+    const auto content = aovSettings.find(pxr::TfToken(kHydraDeepAovSettingContent));
+    if (content == aovSettings.end()) {
+        return false;
+    }
+    const pxr::VtValue& value = content->second;
+    return (value.IsHolding<std::string>() && value.UncheckedGet<std::string>() == kHydraDeepAovContentOpacity) ||
+        (value.IsHolding<pxr::TfToken>() && value.UncheckedGet<pxr::TfToken>() == pxr::TfToken(kHydraDeepAovContentOpacity));
+}
+
+}
+
+bool
+RenderBuffer::onlyOpacityRead(const pxr::HdRenderPassAovBindingVector& bindings)
+{
+    for (const pxr::HdRenderPassAovBinding& binding : bindings) {
+        if (binding.aovName != deepAovName()) {
+            continue;
+        }
+        const auto flatUnread = binding.aovSettings.find(pxr::TfToken(kHydraDeepAovSettingFlatUnread));
+        return deepContentIsOpacity(binding.aovSettings) && flatUnread != binding.aovSettings.end() &&
+            flatUnread->second.IsHolding<bool>() && flatUnread->second.UncheckedGet<bool>();
+    }
+    return false;
+}
+
 // An HdAovDescriptor contains the format and multiSampled values passed to Allocate(), and the
 // clearValue and aovSettings passed in aovBinding of Bind().
 pxr::HdAovDescriptor
 RenderBuffer::getAovDescriptor(pxr::TfToken const& name)
 {
+    // A deep frame is no plane of the film; the format only gives Hydra a buffer to bind.
+    if (name == deepAovName()) {
+        return pxr::HdAovDescriptor(pxr::HdFormatFloat32Vec4, false, pxr::VtValue());
+    }
     auto desc = lookup(name);
     if (desc)
         return pxr::HdAovDescriptor(desc->hdFormat, false, pxr::VtValue());
@@ -296,7 +339,27 @@ RenderBuffer::bind(const pxr::HdRenderPassAovBinding& aovBinding, const Camera* 
 
             mDepth = false;
             auto desc = lookup(mAovName);
-            if (desc) {
+            if (mAovName == deepAovName()) {
+                mDeep = true;
+                // A file mixing deep and flat outputs is written as neither.
+                ro.setFileName("/tmp/scene_deep.exr");
+                ro.setOutputType("deep");
+                ro.setResult(deepContentIsOpacity(aovSettings) ? RO::RESULT_ALPHA : RO::RESULT_BEAUTY);
+
+                // The default OpenDCX format renders an 8x8 subpixel grid without a pixel filter, which
+                // changes the beauty, and Natron drops its masks.
+                const pxr::VtValue userFormat =
+                    mRenderDelegate->GetRenderSetting(pxr::TfToken("moonray:sceneVariable:deep_format"));
+                const pxr::VtValue userFormatShortName =
+                    mRenderDelegate->GetRenderSetting(pxr::TfToken("sceneVariable_deep_format"));
+                if (userFormat.IsEmpty() && userFormatShortName.IsEmpty()) {
+                    scene_rdl2::rdl2::SceneVariables& sv =
+                        mRenderDelegate->acquireSceneContext().getSceneVariables();
+                    UpdateGuard svGuard(sv);
+                    sv.set(sv.sDeepFormat, 0);
+                }
+
+            } else if (desc) {
                 if (desc->hdFormat == pxr::HdFormatInt32) {
                     // this is for the instanceId (important for viewport selection) and similar primvars
                     ro.setResult(RO::RESULT_PRIMITIVE_ATTRIBUTE);
@@ -380,6 +443,16 @@ RenderBuffer::bind(const pxr::HdRenderPassAovBinding& aovBinding, const Camera* 
     hdmLogRenderBuffer("EndBind", GetId());
 }
 
+pxr::VtValue
+RenderBuffer::GetResource(bool multiSampled) const
+{
+    if (isDeep()) {
+        const std::shared_ptr<Natron::HydraDeepBuffer> deep = std::atomic_load(&mDeepBuffer);
+        return deep ? pxr::VtValue(*deep) : pxr::VtValue();
+    }
+    return pxr::HdRenderBuffer::GetResource(multiSampled);
+}
+
 bool
 RenderBuffer::IsConverged() const
 {
@@ -400,6 +473,14 @@ RenderBuffer::Resolve()
     // See if the old image is ok
     // Return what we already have (which might be the initial buffer set by Allocate)
     Renderer& renderer = mRenderDelegate->renderer();
+    if (isDeep()) {
+        auto deep = std::make_shared<Natron::HydraDeepBuffer>();
+        if (renderer.resolveDeep(mRenderOutput, *deep, mDeepActivity)) {
+            std::atomic_store(&mDeepBuffer, std::shared_ptr<Natron::HydraDeepBuffer>(deep));
+        }
+        hdmLogRenderBuffer("EndResolveDeep", GetId());
+        return;
+    }
     if (not renderer.resolve(mRenderOutput, mPixelData)) {
         hdmLogRenderBuffer("EndResolveUnchanged", GetId());
         return;
