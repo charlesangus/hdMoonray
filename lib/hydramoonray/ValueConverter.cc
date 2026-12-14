@@ -112,7 +112,7 @@ static pxr::VtValue _unwrapSingleElement(const Attribute* attribute, const pxr::
     (void)(_unwrapSingle<bool>(val, &out) || _unwrapSingle<int>(val, &out) ||
     _unwrapSingle<long>(val, &out) || _unwrapSingle<float>(val, &out) ||
     _unwrapSingle<double>(val, &out) || _unwrapSingle<std::string>(val, &out) ||
-    _unwrapSingle<pxr::TfToken>(val, &out) ||
+    _unwrapSingle<pxr::TfToken>(val, &out) || _unwrapSingle<pxr::SdfAssetPath>(val, &out) ||
     _unwrapSingle<pxr::GfVec2f>(val, &out) || _unwrapSingle<pxr::GfVec2d>(val, &out) ||
     _unwrapSingle<pxr::GfVec3f>(val, &out) || _unwrapSingle<pxr::GfVec3d>(val, &out) ||
     _unwrapSingle<pxr::GfVec4f>(val, &out) || _unwrapSingle<pxr::GfVec4d>(val, &out) ||
