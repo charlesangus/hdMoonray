@@ -238,6 +238,13 @@ Light::syncParams(const pxr::SdfPath& id,
             continue;
         }
 
+        // UsdLux normalize divides by the world-space area alone. MoonRay's default scene-scale
+        // mode also divides by pi and by scene_scale squared, which hdMoonray never sets.
+        if (attrName == "apply_scene_scale") {
+            mLight->set(AttributeKey<Bool>(**it), false);
+            continue;
+        }
+
         // Find the equivalent Lux attribute
         static const std::map<std::string,pxr::TfToken> map = {
             { "color", pxr::HdLightTokens->color },
@@ -393,8 +400,17 @@ Light::Sync(pxr::HdSceneDelegate *sceneDelegate,
 
     if ((*dirtyBits) & pxr::HdLight::DirtyParams) {
         setOn(intensity > 0, renderDelegate);
-        mLight->set(scene_rdl2::rdl2::Light::sIntensityKey, intensity);
         syncParams(id, sceneDelegate, renderDelegate);
+        float rdlIntensity = intensity;
+        const SceneClass& sceneClass = mLight->getSceneClass();
+        if (sceneClass.getName() == "DistantLight" &&
+            mLight->get(sceneClass.getAttributeKey<Bool>("normalized"))) {
+            // A normalized MoonRay DistantLight makes a white Lambertian surface it lights head-on
+            // reflect radiance equal to the intensity, an irradiance of pi times the intensity.
+            // UsdLux makes the irradiance itself equal to the intensity.
+            rdlIntensity *= scene_rdl2::math::sOneOverPi;
+        }
+        mLight->set(scene_rdl2::rdl2::Light::sIntensityKey, rdlIntensity);
         syncFilterList(id, sceneDelegate, renderDelegate);
         // querying "lightLink" will return a token used to name the "category" that
         // holds all geometry that this light links to. This value will later be
