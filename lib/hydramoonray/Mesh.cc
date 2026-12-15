@@ -7,7 +7,7 @@
 // "moonray:xyz":
 //  - mesh_resolution def: the natron:meshResolution render setting, 1 for a polygon mesh
 //  - adaptive_error def: the natron:adaptiveError render setting; for a polygon mesh 0.0 or 1.0
-//  - smooth_normal def: false
+//  - smooth_normal def: true unless the subdivision scheme is none or the repr is flat shaded
 // Supports "uv" or "st" for texture coords, and 
 // "normal" or "normals" for normals
 
@@ -350,9 +350,11 @@ Mesh::syncSubdivScheme(const HdMeshTopology& topology,
     }
 
     if (not isPrimvarUsed(smoothNormalToken)) {
-        // polygons should not autogenerate smooth normals, per UsdGeomMesh doc
-        if (disableSubd)
-            geometry()->set(rdlAttrSmoothNormal, false);
+        // An unrefined subdivision surface still approximates a smooth limit surface, so only
+        // a "none" mesh or a flat-shaded repr is faceted. Authored normals take precedence.
+        const bool smoothNormal = not _GetReprDesc(reprToken)[0].flatShadingEnabled &&
+                                  subdScheme != PxOsdOpenSubdivTokens->none;
+        geometry()->set(rdlAttrSmoothNormal, smoothNormal);
     }
 }
 
