@@ -321,7 +321,12 @@ GeometryMixin::restoreVisibility(HdSceneDelegate* sceneDelegate)
         VtValue val = rprim.GetPrimvar(sceneDelegate, i.usdKey);
         bool vis = true;
         // allow the primvars to be int or bool
-        if (val.IsHolding<bool>()) vis = val.UncheckedGet<bool>();
+        // a constant primvar may arrive as a one-element array
+        if (val.IsHolding<pxr::VtArray<bool>>() && val.UncheckedGet<pxr::VtArray<bool>>().size() == 1)
+            vis = val.UncheckedGet<pxr::VtArray<bool>>()[0];
+        else if (val.IsHolding<pxr::VtArray<int>>() && val.UncheckedGet<pxr::VtArray<int>>().size() == 1)
+            vis = (val.UncheckedGet<pxr::VtArray<int>>()[0] != 0);
+        else if (val.IsHolding<bool>()) vis = val.UncheckedGet<bool>();
         else if (val.IsHolding<int>()) vis = (val.UncheckedGet<int>() != 0);
         mGeometry->set(i.moonrayKey, vis);
     }

@@ -80,6 +80,47 @@ static bool _setAttributeRef(SceneObject* sceneObj, const Attribute* attribute, 
     }
 }
 
+// True when val holds a VtArray<H>; *out receives its element only when it
+// has exactly one, so empty and longer arrays still fail conversion.
+template <typename H>
+static bool _unwrapSingle(const pxr::VtValue& val, pxr::VtValue* out)
+{
+    if (val.IsHolding<pxr::VtArray<H>>()) {
+        const pxr::VtArray<H>& arr = val.UncheckedGet<pxr::VtArray<H>>();
+        if (arr.size() == 1) {
+            *out = pxr::VtValue(arr[0]);
+        }
+        return true;
+    }
+    return false;
+}
+
+static pxr::VtValue _unwrapSingleElement(const Attribute* attribute, const pxr::VtValue& val)
+{
+    // other exporters write constant primvars as one-element arrays
+    pxr::VtValue out;
+    switch (attribute->getType()) {
+    case TYPE_BOOL: case TYPE_INT: case TYPE_LONG: case TYPE_FLOAT: case TYPE_DOUBLE:
+    case TYPE_STRING: case TYPE_RGB: case TYPE_RGBA:
+    case TYPE_VEC2F: case TYPE_VEC2D: case TYPE_VEC3F: case TYPE_VEC3D:
+    case TYPE_VEC4F: case TYPE_VEC4D:
+    case TYPE_MAT3F: case TYPE_MAT3D: case TYPE_MAT4F: case TYPE_MAT4D:
+        break;
+    default:
+        return out;
+    }
+    (void)(_unwrapSingle<bool>(val, &out) || _unwrapSingle<int>(val, &out) ||
+    _unwrapSingle<long>(val, &out) || _unwrapSingle<float>(val, &out) ||
+    _unwrapSingle<double>(val, &out) || _unwrapSingle<std::string>(val, &out) ||
+    _unwrapSingle<pxr::TfToken>(val, &out) || _unwrapSingle<pxr::SdfAssetPath>(val, &out) ||
+    _unwrapSingle<pxr::GfVec2f>(val, &out) || _unwrapSingle<pxr::GfVec2d>(val, &out) ||
+    _unwrapSingle<pxr::GfVec3f>(val, &out) || _unwrapSingle<pxr::GfVec3d>(val, &out) ||
+    _unwrapSingle<pxr::GfVec4f>(val, &out) || _unwrapSingle<pxr::GfVec4d>(val, &out) ||
+    _unwrapSingle<pxr::GfMatrix3f>(val, &out) || _unwrapSingle<pxr::GfMatrix3d>(val, &out) ||
+    _unwrapSingle<pxr::GfMatrix4f>(val, &out) || _unwrapSingle<pxr::GfMatrix4d>(val, &out));
+    return out;
+}
+
 // Non-reference version for when a new object must be constructed
 template <typename T, typename H>
 struct Converter { static T _(const H& v) { return v; } };
@@ -163,6 +204,10 @@ bool
 ValueConverter::setAttribute(SceneObject* sceneObj, const Attribute* attribute, const pxr::VtValue& val,
                              std::string* rejection)
 {
+    const pxr::VtValue single = _unwrapSingleElement(attribute, val);
+    if (!single.IsEmpty()) {
+        return setAttribute(sceneObj, attribute, single, rejection);
+    }
     switch(attribute->getType()) {
     case TYPE_BOOL:
         if (val.IsHolding<long>()) {
