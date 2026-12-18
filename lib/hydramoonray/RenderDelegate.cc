@@ -827,6 +827,14 @@ void RenderDelegate::setDisableLighting(bool v)
     }
 }
 
+void RenderDelegate::setMatchLightLevels(bool v)
+{
+    if (v != mMatchLightLevels) {
+        mMatchLightLevels = v;
+        markLightsDirty();
+    }
+}
+
 void RenderDelegate::setPruneProcedural(const std::string& name, bool prune)
 {
     if (prune != getPruneProcedural(name)) {

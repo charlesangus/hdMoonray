@@ -34,6 +34,7 @@ TF_DEFINE_PRIVATE_TOKENS(Tokens,
     ((meshResolution, "natron:meshResolution"))
     ((adaptiveError, "natron:adaptiveError"))
     ((dicingCamera, "natron:dicingCamera"))
+    ((matchLightLevels, "natron:matchLightLevels"))
     (executionMode)
 );
 
@@ -64,6 +65,7 @@ RenderSettings::addDescriptors(HdRenderSettingDescriptorList& descriptorList) co
         { "Mesh Resolution",      Tokens->meshResolution,      VtValue(2.0f) },
         { "Adaptive Error",       Tokens->adaptiveError,       VtValue(0.0f) },
         { "Dicing Camera",        Tokens->dicingCamera,        VtValue(std::string()) },
+        { "Match Light Levels",   Tokens->matchLightLevels,    VtValue(true) },
         { "Execution Mode",       Tokens->executionMode,       VtValue(getEnv("HDMOONRAY_EXEC_MODE", "auto")) },
     };
     for (const auto& desc : descriptors) {
@@ -140,6 +142,7 @@ void RenderSettings::apply()
     mDelegate.setPruneProcedural("WrapDeformGeometry", get<bool>(Tokens->pruneWrapDeform));
     mDelegate.setPruneVolume(get<bool>(Tokens->pruneVolume));
     mDelegate.setForcePolygon(get<bool>(Tokens->forcePolygon));
+    mDelegate.setMatchLightLevels(get<bool>(Tokens->matchLightLevels));
     mDelegate.setSubdivisionDicing(get<float>(Tokens->meshResolution), get<float>(Tokens->adaptiveError));
     const std::string dicingCamera = get<std::string>(Tokens->dicingCamera);
     mDelegate.setDicingCamera(dicingCamera.empty() || !SdfPath::IsValidPathString(dicingCamera) ?

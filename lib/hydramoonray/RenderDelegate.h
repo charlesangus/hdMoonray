@@ -295,6 +295,10 @@ public:
     bool getDisableLighting() const { return mDisableLighting; }
     void setDisableLighting(bool v);
 
+    // While on, normalized lights are as bright as UsdLux says, rather than MoonRay's own levels.
+    bool getMatchLightLevels() const { return mMatchLightLevels; }
+    void setMatchLightLevels(bool v);
+
     // While on, only camera rays are traced, with presence continuation and volume transmittance:
     // no light, BSDF, indirect, volume scattering or subsurface samples. That gives the alpha and
     // depths of every render output but no light. Turning it off puts back the scene variables it
@@ -386,6 +390,7 @@ private:
     pxr::HdRenderSettingDescriptorList mRenderSettingDescriptors;
 
     bool mDisableLighting = false;
+    bool mMatchLightLevels = true;
     // The scene variables setCameraRaysOnly() changed, as they were before; empty while it is off.
     struct CameraRaysOnlySaved {
         int lightSamples = 0;

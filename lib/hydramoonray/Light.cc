@@ -240,7 +240,7 @@ Light::syncParams(const pxr::SdfPath& id,
 
         // UsdLux normalize divides by the world-space area alone. MoonRay's default scene-scale
         // mode also divides by pi and by scene_scale squared, which hdMoonray never sets.
-        if (attrName == "apply_scene_scale") {
+        if (attrName == "apply_scene_scale" && renderDelegate.getMatchLightLevels()) {
             mLight->set(AttributeKey<Bool>(**it), false);
             continue;
         }
@@ -403,7 +403,7 @@ Light::Sync(pxr::HdSceneDelegate *sceneDelegate,
         syncParams(id, sceneDelegate, renderDelegate);
         float rdlIntensity = intensity;
         const SceneClass& sceneClass = mLight->getSceneClass();
-        if (sceneClass.getName() == "DistantLight" &&
+        if (renderDelegate.getMatchLightLevels() && sceneClass.getName() == "DistantLight" &&
             mLight->get(sceneClass.getAttributeKey<Bool>("normalized"))) {
             // A normalized MoonRay DistantLight makes a white Lambertian surface it lights head-on
             // reflect radiance equal to the intensity, an irradiance of pi times the intensity.
