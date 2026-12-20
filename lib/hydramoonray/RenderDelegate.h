@@ -24,6 +24,7 @@ class Layer;
 class LayerAssignment;
 class LightSet;
 class Material;
+class RenderOutput;
 class SceneObject;
 class LayerAssignment;
 class VolumeShader;
@@ -400,6 +401,9 @@ private:
         bool enableSubsurface = false;
     };
     std::optional<CameraRaysOnlySaved> mCameraRaysOnlySaved;
+    void syncDenoiseGuides();
+    scene_rdl2::rdl2::RenderOutput* mDenoiseAlbedoGuide = nullptr;
+    scene_rdl2::rdl2::RenderOutput* mDenoiseNormalGuide = nullptr;
     bool mCullBackfaces = false;
     bool mDecodeNormals = false;
     bool mDecodeNormalsChanged = false;
