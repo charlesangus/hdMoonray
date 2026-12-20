@@ -291,12 +291,9 @@ ArrasSettings::setDenoiseMode(bool enable, bool oidn, bool albedoGuiding, bool n
 void
 ArrasSettings::setDenoiseEngine(bool enable, bool oidn)
 {
-    if (enable){
-        if (oidn) {
-            mDenoiseEngine = mcrt_dataio::ClientReceiverFb::DenoiseEngine::OPEN_IMAGE_DENOISE;
-        } else {
-            mDenoiseEngine = mcrt_dataio::ClientReceiverFb::DenoiseEngine::OPTIX;
-        }
+    // MoonRay is built without OptiX here, so either switch means denoising with OIDN on the CPU.
+    if (enable || oidn) {
+        mDenoiseEngine = mcrt_dataio::ClientReceiverFb::DenoiseEngine::OPEN_IMAGE_DENOISE;
     }
 }
 
@@ -314,6 +311,8 @@ ArrasSettings::applySettings(const RenderSettings& settings)
                    settings.get<bool>(Tokens->enableOIDN),
                    settings.get<bool>(Tokens->denoiseAlbedoGuiding),
                    settings.get<bool>(Tokens->denoiseNormalGuiding));
+    setDenoiseEngine(settings.get<bool>(Tokens->enableDenoise),
+                     settings.get<bool>(Tokens->enableOIDN));
 }
 
 }

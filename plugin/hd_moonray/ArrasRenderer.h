@@ -153,8 +153,9 @@ private:
     unsigned mDeepActivity{0};
 
     ArrasSettings mSettings;
-    mcrt_dataio::ClientReceiverFb::DenoiseMode mCurrentDenoiseMode;
-    mcrt_dataio::ClientReceiverFb::DenoiseEngine mCurrentDenoiseEngine;
+    mcrt_dataio::ClientReceiverFb::DenoiseMode mCurrentDenoiseMode{mcrt_dataio::ClientReceiverFb::DenoiseMode::DISABLE};
+    mcrt_dataio::ClientReceiverFb::DenoiseEngine mCurrentDenoiseEngine{
+        mcrt_dataio::ClientReceiverFb::DenoiseEngine::OPEN_IMAGE_DENOISE};
 
 };
 

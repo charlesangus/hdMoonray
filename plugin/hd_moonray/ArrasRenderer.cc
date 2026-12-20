@@ -41,7 +41,9 @@ ArrasRenderer::ArrasRenderer()
             mSDK->sendMessage(msg);
             return true;
         });
-
+    // The receiver starts on OptiX, which this build lacks.
+    mFbReceiver->setBeautyDenoiseMode(mCurrentDenoiseMode);
+    mFbReceiver->setDenoiseEngine(mCurrentDenoiseEngine);
 }
 
 void
@@ -146,6 +148,8 @@ ArrasRenderer::connect(bool resetFailureCount)
         });
     mCurrentDenoiseMode = mSettings.getDenoiseMode();
     mFbReceiver->setBeautyDenoiseMode(mCurrentDenoiseMode);
+    mCurrentDenoiseEngine = mSettings.getDenoiseEngine();
+    mFbReceiver->setDenoiseEngine(mCurrentDenoiseEngine);
 
     mProgress = -1;
     mFirstMessageSent = false;
