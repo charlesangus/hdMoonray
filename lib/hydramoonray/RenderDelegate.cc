@@ -455,7 +455,6 @@ RenderDelegate::getRendererApplySettings()
         mRenderer->setIsHoudini(isHoudini());
         setCameraRaysOnly(cameraRaysOnly);
     }
-    syncDenoiseGuides();
     return *mRenderer;
 }
 
