@@ -5,6 +5,7 @@
 #include "RenderDelegate.h"
 #include "ValueConverter.h"
 #include "CoordSys.h"
+#include "GeometryMixin.h"
 #include "HdmLog.h"
 
 #include <pxr/base/gf/vec2f.h>
@@ -21,6 +22,7 @@
 #include <scene_rdl2/scene/rdl2/Layer.h>
 #include <scene_rdl2/scene/rdl2/Material.h>
 #include <scene_rdl2/scene/rdl2/Displacement.h>
+#include <scene_rdl2/scene/rdl2/Geometry.h>
 #include <scene_rdl2/scene/rdl2/VolumeShader.h>
 
 #include <scene_rdl2/render/logging/logging.h>
@@ -121,6 +123,57 @@ reject(std::vector<std::string>* rejections, const std::string& what)
     }
 }
 
+// A coordinate-system binding name is never an absolute path, so a parameter holding one names
+// an rprim instead. Returns the empty path when the parameter is not such a path.
+pxr::SdfPath
+getRprimPathParameter(const pxr::HdMaterialNode& node, const pxr::TfToken& key)
+{
+    auto valIt = node.parameters.find(key);
+    if (valIt == node.parameters.end()) {
+        return pxr::SdfPath();
+    }
+    const pxr::VtValue& val = valIt->second;
+    pxr::SdfPath path;
+    if (val.IsHolding<pxr::SdfPath>()) {
+        path = val.UncheckedGet<pxr::SdfPath>();
+    } else if (val.IsHolding<pxr::TfToken>() || val.IsHolding<std::string>()) {
+        const std::string text = val.IsHolding<pxr::TfToken>() ?
+            val.UncheckedGet<pxr::TfToken>().GetString() : val.UncheckedGet<std::string>();
+        if (text.empty() || text[0] != '/' || not pxr::SdfPath::IsValidPathString(text)) {
+            return pxr::SdfPath();
+        }
+        path = pxr::SdfPath(text);
+    }
+    if (not path.IsAbsolutePath() || not path.IsPrimPath()) {
+        return pxr::SdfPath();
+    }
+    return path;
+}
+
+// Looked up through the render index rather than by scene object name, because the RenderDelegate
+// renames an rdl object whose name is already taken by another class.
+SceneObject*
+getRprimGeometry(
+    pxr::HdSceneDelegate *sceneDelegate,
+    const pxr::HdMaterialNode& node, const pxr::TfToken& key,
+    const pxr::SdfPath& path,
+    std::vector<std::string>* rejections
+) {
+    const pxr::SdfPath id = path.ReplacePrefix(pxr::SdfPath::AbsoluteRootPath(), sceneDelegate->GetDelegateID());
+    const auto* mixin = dynamic_cast<const hdMoonray::GeometryMixin*>(sceneDelegate->GetRenderIndex().GetRprim(id));
+    if (not mixin) {
+        reject(rejections, node.path.GetName() + "." + key.GetString() + ": " + path.GetString() +
+               " is not a geometry prim");
+        return nullptr;
+    }
+    Geometry* geometry = mixin->geometry();
+    if (not geometry) {
+        reject(rejections, node.path.GetName() + "." + key.GetString() + ": " + path.GetString() +
+               " has no MoonRay geometry");
+    }
+    return geometry;
+}
+
 }
 
 SceneObject*
@@ -185,7 +238,13 @@ makeMoonrayShader(
         for (auto it = sceneClass.beginAttributes(); it != sceneClass.endAttributes(); ++it) {
             const Attribute* attribute = *it;
             const std::string& attrName = attribute->getName();
-            if (geom!=nullptr && attribute->getType() == scene_rdl2::rdl2::TYPE_SCENE_OBJECT) {
+            const pxr::SdfPath rprimPath = attribute->getType() == scene_rdl2::rdl2::TYPE_SCENE_OBJECT ?
+                getRprimPathParameter(node, pxr::TfToken(attrName)) : pxr::SdfPath();
+            if (not rprimPath.IsEmpty()) {
+                SceneObject* geometry = getRprimGeometry(
+                    sceneDelegate, node, pxr::TfToken(attrName), rprimPath, rejections);
+                shaderObj->set(AttributeKey<SceneObject*>(*attribute), geometry);
+            } else if (geom!=nullptr && attribute->getType() == scene_rdl2::rdl2::TYPE_SCENE_OBJECT) {
                 SceneObject* binding = getCoordSysBinding(
                     renderDelegate, sceneDelegate, node, pxr::TfToken(attrName), geom, rejections);
                 shaderObj->set(AttributeKey<SceneObject*>(*attribute), binding);
