@@ -12,6 +12,8 @@
 
 #include <iostream>
 #include <chrono>
+#include <cmath>
+#include <limits>
 #include <optional>
 
 //#define DEBUG_MSG
@@ -68,6 +70,9 @@ RenderPass::_Execute(const pxr::HdRenderPassStateSharedPtr& renderPassState,
     int w, h;
     double aspectRatio;
     float pixelAspectRatio = 1.0f;
+    static const int unsetWindow = std::numeric_limits<int>::lowest();
+    scene_rdl2::rdl2::IntVector apertureWindow(4, unsetWindow);
+    scene_rdl2::rdl2::IntVector regionWindow(4, unsetWindow);
 #if PXR_VERSION >= 2102
     if (renderPassState->GetFraming().IsValid()) {
         const pxr::CameraUtilFraming& framing(renderPassState->GetFraming());
@@ -79,6 +84,21 @@ RenderPass::_Execute(const pxr::HdRenderPassStateSharedPtr& renderPassState,
         const pxr::GfVec2f displaySize = framing.displayWindow.GetSize();
         aspectRatio = displaySize[1] > 0.0f ? double(displaySize[0]) / displaySize[1] : double(w) / h;
         if (framing.pixelAspectRatio > 0.0f) pixelAspectRatio = framing.pixelAspectRatio;
+
+        // The aperture window frames the display window and the region window
+        // renders the data window's pixels, so a crop or overscan fills the
+        // data-window-sized buffers 1:1. Hydra's windows run down from the top
+        // row and MoonRay's up from the bottom one, hence the negated y.
+        const pxr::GfVec2f displayMin = framing.displayWindow.GetMin();
+        const pxr::GfVec2f displayMax = framing.displayWindow.GetMax();
+        if (displayMin != pxr::GfVec2f(dw.GetMinX(), dw.GetMinY()) ||
+            displayMax != pxr::GfVec2f(dw.GetMaxX() + 1, dw.GetMaxY() + 1)) {
+            apertureWindow = {static_cast<int>(std::lround(displayMin[0])),
+                              -static_cast<int>(std::lround(displayMax[1])),
+                              static_cast<int>(std::lround(displayMax[0])),
+                              -static_cast<int>(std::lround(displayMin[1]))};
+            regionWindow = {dw.GetMinX(), -(dw.GetMaxY() + 1), dw.GetMaxX() + 1, -dw.GetMinY()};
+        }
     } else // older clients may use viewport instead of framing
 #endif
     {   const pxr::GfVec4f& vp = renderPassState->GetViewport();
@@ -136,12 +156,21 @@ RenderPass::_Execute(const pxr::HdRenderPassStateSharedPtr& renderPassState,
                             motionSteps[0] < motionSteps[1];
     if (not motionBlur) { motionSteps[0] = -1; motionSteps[1] = 0; }
 
+    // A window set through the render settings stays in force until a framed
+    // crop replaces it.
+    const bool cropped = apertureWindow[0] != unsetWindow;
+    const bool ownWindows = cropped || mWroteCropWindows;
+    const bool windowsChanged = ownWindows &&
+                                (apertureWindow != sv.get(sv.sApertureWindow) ||
+                                 regionWindow != sv.get(sv.sRegionWindow));
+
     if (frame != sv.get(sv.sFrameKey) ||
         fps != sv.get(sv.sFpsKey) ||
         motionSteps != sv.get(sv.sMotionSteps) ||
         motionBlur != sv.get(sv.sEnableMotionBlur) ||
         w != sv.get(sv.sImageWidth) ||
-        h != sv.get(sv.sImageHeight))
+        h != sv.get(sv.sImageHeight) ||
+        windowsChanged)
     {
         scene_rdl2::rdl2::SceneVariables& wsv(renderDelegate.acquireSceneContext().getSceneVariables());
         UpdateGuard guard(wsv);
@@ -151,7 +180,12 @@ RenderPass::_Execute(const pxr::HdRenderPassStateSharedPtr& renderPassState,
         wsv.set(sv.sEnableMotionBlur, motionBlur);
         wsv.set(sv.sImageWidth, w);
         wsv.set(sv.sImageHeight, h);
+        if (ownWindows) {
+            wsv.set(sv.sApertureWindow, apertureWindow);
+            wsv.set(sv.sRegionWindow, regionWindow);
+        }
     }
+    mWroteCropWindows = cropped;
 
     // Prims dirtied by render setting changes found since the last execute,
     // most during SyncAll, sync on the next execute. Rendering before then
