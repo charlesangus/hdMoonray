@@ -43,7 +43,7 @@ private:
     void setLocalReservedCores(int val);
     void setMaxConnectRetries(int i) { mMaxConnectRetries = i; }
     void setDenoiseMode(bool enable, bool oidn, bool albedoGuiding, bool normalGuiding);
-    void setDenoiseEngine(bool enbale, bool oidn);
+    void setDenoiseEngine(bool enable, bool oidn);
 
     bool mLocalMode = true;
     int mLogLevel = 1;
@@ -55,7 +55,7 @@ private:
     int mMaxConnectRetries = 2;
     std::string mExecMode = "auto";
     mcrt_dataio::ClientReceiverFb::DenoiseMode mDenoiseMode = mcrt_dataio::ClientReceiverFb::DenoiseMode::DISABLE;
-    mcrt_dataio::ClientReceiverFb::DenoiseEngine mDenoiseEngine = mcrt_dataio::ClientReceiverFb::DenoiseEngine::OPTIX;
+    mcrt_dataio::ClientReceiverFb::DenoiseEngine mDenoiseEngine = mcrt_dataio::ClientReceiverFb::DenoiseEngine::OPEN_IMAGE_DENOISE;
     arras4::client::SessionDefinition mSingleHostTemplDef;
     arras4::client::SessionDefinition mMultiHostTemplDef;
 };

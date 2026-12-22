@@ -24,6 +24,7 @@ class Layer;
 class LayerAssignment;
 class LightSet;
 class Material;
+class RenderOutput;
 class SceneObject;
 class LayerAssignment;
 class VolumeShader;
@@ -215,6 +216,10 @@ public:
     /// if no settings have changed. You must call this before renderer().
     Renderer& getRendererApplySettings();
 
+    /// Match the hidden denoiser guide outputs to the denoise settings. Call after the AOVs are
+    /// bound, so a bound output already flagged as a guide replaces the hidden one.
+    void syncDenoiseGuides();
+
     // Fix for Pixar bug https://github.com/PixarAnimationStudios/USD/issues/801
     bool setRenderTags(pxr::HdRenderIndex* index, const pxr::TfTokenVector&);
 
@@ -400,6 +405,8 @@ private:
         bool enableSubsurface = false;
     };
     std::optional<CameraRaysOnlySaved> mCameraRaysOnlySaved;
+    scene_rdl2::rdl2::RenderOutput* mDenoiseAlbedoGuide = nullptr;
+    scene_rdl2::rdl2::RenderOutput* mDenoiseNormalGuide = nullptr;
     bool mCullBackfaces = false;
     bool mDecodeNormals = false;
     bool mDecodeNormalsChanged = false;

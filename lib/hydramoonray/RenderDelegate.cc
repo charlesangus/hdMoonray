@@ -35,6 +35,7 @@
 #include <scene_rdl2/scene/rdl2/LightSet.h>
 #include <scene_rdl2/scene/rdl2/Map.h>
 #include <scene_rdl2/scene/rdl2/Material.h>
+#include <scene_rdl2/scene/rdl2/RenderOutput.h>
 #include <scene_rdl2/scene/rdl2/SceneVariables.h>
 #include <scene_rdl2/scene/rdl2/ShadowSet.h>
 #include <scene_rdl2/scene/rdl2/VolumeShader.h>
@@ -455,6 +456,75 @@ RenderDelegate::getRendererApplySettings()
         setCameraRaysOnly(cameraRaysOnly);
     }
     return *mRenderer;
+}
+
+namespace {
+
+using RO = scene_rdl2::rdl2::RenderOutput;
+
+// The client denoiser reads its guides from active AOV outputs flagged as denoiser inputs. These
+// outputs have no render buffer, so Hydra never lists them as AOVs.
+void
+syncDenoiseGuide(RenderDelegate& delegate, RO*& guide, const std::string& id, RO::DenoiserInput input,
+                 bool wanted)
+{
+    if (wanted) {
+        // MoonRay uses the first flagged output it meets and warns about the rest, so a user's
+        // own flagged output makes this one redundant.
+        for (const RO* ro : delegate.sceneContext().getAllRenderOutputs()) {
+            if (ro != guide && ro->getActive() && ro->getDenoiserInput() == input) {
+                wanted = false;
+                break;
+            }
+        }
+    }
+    if (not guide) {
+        if (not wanted) return;
+        scene_rdl2::rdl2::SceneObject* object = delegate.createSceneObject("RenderOutput", id);
+        if (not object) return;
+        guide = object->asA<RO>();
+        UpdateGuard guard(delegate, guide);
+        guide->setActive(true);
+        guide->setFileName("/tmp/scene.exr");
+        // Outputs of one result type that share a channel name are dropped, and a user AOV of the
+        // same quantity takes the default name.
+        if (input == RO::DENOISER_INPUT_ALBEDO) {
+            guide->setResult(RO::RESULT_MATERIAL_AOV);
+            guide->setMaterialAov("albedo");
+            guide->setChannelName("_denoiseAlbedo");
+        } else {
+            guide->setResult(RO::RESULT_STATE_VARIABLE);
+            guide->setStateVariable(RO::STATE_VARIABLE_N);
+            guide->setChannelName("_denoiseNormal");
+        }
+        guide->setDenoiserInput(input);
+        return;
+    }
+    if (guide->getActive() != wanted) {
+        UpdateGuard guard(delegate, guide);
+        guide->setActive(wanted);
+    }
+}
+
+}
+
+void
+RenderDelegate::syncDenoiseGuides()
+{
+    static const pxr::TfToken enableDenoise("enableDenoise");
+    static const pxr::TfToken enableOIDN("enableOIDN");
+    static const pxr::TfToken albedoGuiding("denoiseAlbedoGuiding");
+    static const pxr::TfToken normalGuiding("denoiseNormalGuiding");
+    // Only the Arras renderer declares these settings, so an unset one reads as off.
+    auto setting = [this](const pxr::TfToken& key) {
+        const pxr::VtValue v = GetRenderSetting(key).Cast<bool>();
+        return v.IsHolding<bool>() && v.UncheckedGet<bool>();
+    };
+    const bool denoise = setting(enableDenoise) || setting(enableOIDN);
+    syncDenoiseGuide(*this, mDenoiseAlbedoGuide, "/_denoise/albedo", RO::DENOISER_INPUT_ALBEDO,
+                     denoise && setting(albedoGuiding));
+    syncDenoiseGuide(*this, mDenoiseNormalGuide, "/_denoise/normal", RO::DENOISER_INPUT_NORMAL,
+                     denoise && setting(normalGuiding));
 }
 
 void
