@@ -39,6 +39,7 @@ private:
     RenderDelegate& renderDelegate; // RenderDelegate that called constructor
     mutable bool mDeferIsConverged = false;
     pxr::SdfPath mWarnedDicingCamera;
+    bool mWroteCropWindows = false;
 };
 
 }
