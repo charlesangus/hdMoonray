@@ -107,7 +107,14 @@ private:
     float mProgress{-1};
 
     // number of image-carrying frames received; stats-only frames do not count
-    unsigned mImageCount{0};
+    std::atomic<unsigned> mImageCount{0};
+
+    // Held across a frame's decode and the count of it, and across resolve(), so that resolve()
+    // copies exactly the image of the count it records: the receiver's own counter moves inside
+    // the decode, before mImageCount does, and a resolve() reading it there would take an image the
+    // imageCount stat does not count yet, then hold that image as unchanged once the stat counts
+    // it. Apart from mMutex, which connect() can hold for a whole connect timeout.
+    std::mutex mFbMutex;
 
     // elapsed render time
     float mElapsedSeconds{0};
