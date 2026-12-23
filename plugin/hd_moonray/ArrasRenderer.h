@@ -37,6 +37,7 @@ public:
     bool isPaused() const override { return mPaused; }
 
     float getProgress() const override;
+    unsigned getImageCount() const override;
     float getElapsedSeconds() const override;
     std::string getStatusString() const override;
     bool isFrameComplete() const override;
@@ -92,6 +93,9 @@ private:
     // render progress value from the last received image.
     // -1 if no images have been received at all
     float mProgress{-1};
+
+    // number of image-carrying frames received; stats-only frames do not count
+    unsigned mImageCount{0};
 
     // elapsed render time
     float mElapsedSeconds{0};

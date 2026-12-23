@@ -110,6 +110,7 @@ ArrasRenderer::connect(bool resetFailureCount)
 
     mConnected = false;
     mProgress = -1;
+    mImageCount = 0;
 
     Logger::info("Moonray delegate is connecting to Arras");
     std::string sessionId;
@@ -145,6 +146,7 @@ ArrasRenderer::connect(bool resetFailureCount)
     mFbReceiver->setBeautyDenoiseMode(mCurrentDenoiseMode);
 
     mProgress = -1;
+    mImageCount = 0;
     mFirstMessageSent = false;
     mUpdateActive = true; // make sure endUpdate() sends a message
     mConnected = true;
@@ -182,6 +184,7 @@ ArrasRenderer::messageHandler(const arras4::api::Message& msg)
         // update progress. This may be -1.0 if mFbReceiver has received no images at all.
         // After the first received image, it should remain >= 0.0
         mProgress = mFbReceiver->getProgress();
+        mImageCount = mFbReceiver->getFbActivityCounter();
 
         // update elapsed seconds
         mElapsedSeconds = mFbReceiver->getElapsedSecFromStart();
@@ -346,6 +349,12 @@ float
 ArrasRenderer::getProgress() const
 {
     return mProgress > 0.0f ? mProgress : 0.0f;
+}
+
+unsigned
+ArrasRenderer::getImageCount() const
+{
+    return mImageCount;
 }
 
 float

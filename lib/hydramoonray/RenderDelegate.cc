@@ -227,6 +227,8 @@ RenderDelegate::GetRenderStats() const
         // See $HFS/toolkit/include/HUSD/XUSD_Tokens.h for full list
         static const pxr::TfToken percentDone("percentDone");
         stats[percentDone] = progress * 100;
+        static const pxr::TfToken imageCount("imageCount");
+        stats[imageCount] = int(mRenderer->getImageCount());
         static const pxr::TfToken totalClockTime("totalClockTime");
         stats[totalClockTime] = mRenderer->getElapsedSeconds();
         static const pxr::TfToken rpAnn("renderProgressAnnotation");

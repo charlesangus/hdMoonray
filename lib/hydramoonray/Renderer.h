@@ -47,6 +47,8 @@ public:
 
     /// Range from 0..1 estimation of how much of the render is done
     virtual float getProgress() const=0;
+    /// Number of image-carrying frames received so far
+    virtual unsigned getImageCount() const=0;
     /// Time since progress==0
     virtual float getElapsedSeconds() const=0;
     /// Current status summary, a copy: a renderer may set it on another thread
