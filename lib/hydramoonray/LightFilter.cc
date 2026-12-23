@@ -27,6 +27,21 @@ using scene_rdl2::logging::Logger;
 pxr::TfToken moonrayClassToken("moonray:class");
 pxr::TfToken fallbackClass("DecayLightFilter");
 
+// Under scene indices the relationship targets come from the "light" container
+// (MoonrayLightFilterParamsAdapter); the legacy delegate serves them only
+// through MoonrayLightFilterAdapter::Get().
+pxr::VtValue
+getRelationshipParam(pxr::HdSceneDelegate* sceneDelegate,
+                     const pxr::SdfPath& id,
+                     const pxr::TfToken& name)
+{
+    pxr::VtValue val = sceneDelegate->GetLightParamValue(id, name);
+    if (val.IsEmpty()) {
+        val = sceneDelegate->Get(id, name);
+    }
+    return val;
+}
+
 #if PXR_VERSION >= 2005
 # define lightFilterToken (pxr::HdPrimTypeTokens->lightFilter)
 # define lightFilterLinkToken (pxr::HdTokens->lightFilterLink)
@@ -83,10 +98,9 @@ LightFilter::syncProjector(const pxr::SdfPath& id,
                          RenderDelegate& renderDelegate) 
 {
     // sync the "projector" attribute of Cookie light filters,
-    // which is authored as a "rel" to a camera. Note that this
-    // requires the custom MoonrayLightFilterAdapter to work
+    // which is authored as a "rel" to a camera
     static pxr::TfToken projectorToken("moonray:projector");
-    pxr::VtValue val = sceneDelegate->Get(id, projectorToken); // supplied by adapter
+    pxr::VtValue val = getRelationshipParam(sceneDelegate, id, projectorToken);
     if (val.IsHolding<pxr::SdfPath>()) {
         pxr::SdfPath path = val.UncheckedGet<pxr::SdfPath>();
         path.ReplacePrefix(pxr::SdfPath::AbsoluteRootPath(), sceneDelegate->GetDelegateID());
@@ -132,10 +146,9 @@ LightFilter::syncCombineFilters(const pxr::SdfPath& id,
                                 RenderDelegate& renderDelegate)
 {
     // sync the "light_filters" attribute of Combine light filters,
-    // which is authored as "rel"s to light filters. Note that this
-    // requires the custom MoonrayLightFilterAdapter to work
+    // which is authored as "rel"s to light filters
     static pxr::TfToken filtersToken("moonray:light_filters");
-    pxr::VtValue val = sceneDelegate->Get(id, filtersToken); // supplied by adapter
+    pxr::VtValue val = getRelationshipParam(sceneDelegate, id, filtersToken);
     if (val.IsHolding<pxr::SdfPathVector>()) {
         scene_rdl2::rdl2::SceneObjectVector rdlObjects;
         pxr::SdfPathVector pathVec = val.UncheckedGet<pxr::SdfPathVector>();
