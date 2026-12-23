@@ -842,9 +842,9 @@ RenderDelegate::updateAssignmentFromCategories(
         }
         assignment.mShadowSet = set;
     }
-    if (sets[CategoryType::FilterLink].empty()) {
-        assignment.mLightFilterSet = nullptr;
-    } else {
+    // MoonRay applies every filter of a light to geometry whose assignment has no LightFilterSet,
+    // so geometry that no filter links to must get an empty set, not none.
+    {
         unsigned h = hash[CategoryType::FilterLink];
         scene_rdl2::rdl2::LightFilterSet*& set = mLightFilterSets[h];
         if (not set) {
