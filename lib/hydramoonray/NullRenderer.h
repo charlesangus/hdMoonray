@@ -22,6 +22,7 @@ public:
     bool isPaused() const override { return mPaused; }
 
     float getProgress() const override { return 1.0f; }
+    unsigned getImageCount() const override { return 0; }
     float getElapsedSeconds() const override { return 0.0f; }
     bool isFrameComplete() const override { return true; }
 
