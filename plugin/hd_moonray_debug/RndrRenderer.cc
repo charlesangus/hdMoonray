@@ -265,6 +265,12 @@ RndrRenderer::getProgress() const
     return mRenderContext->getFrameProgressFraction(nullptr, nullptr);
 }
 
+unsigned
+RndrRenderer::getImageCount() const
+{
+    return 0;
+}
+
 float
 RndrRenderer::getElapsedSeconds() const
 {

@@ -91,6 +91,7 @@ ArrasRenderer::~ArrasRenderer()
     // (MOONRAY-5403)
     {
         std::lock_guard<std::mutex> guard(mMutex);
+        std::lock_guard<std::mutex> fbGuard(mFbMutex);
         mFbReceiver.reset();
     }
     delete mSceneContext;
@@ -115,6 +116,7 @@ ArrasRenderer::connect(bool resetFailureCount)
 
     mConnected = false;
     mProgress = -1;
+    mImageCount = 0;
 
     Logger::info("Moonray delegate is connecting to Arras");
     std::string sessionId;
@@ -139,6 +141,7 @@ ArrasRenderer::connect(bool resetFailureCount)
     }
 
     mFailedConnects = 0;
+    std::lock_guard<std::mutex> fbGuard(mFbMutex);
     mFbReceiver.reset(new mcrt_dataio::ClientReceiverFb);
     // Setup ClientReceiver console for debugging purposes. This is no impact on the regular
     // ClientReceiverFb functionality. See more detail at ClientReceiverFb.h comments.
@@ -152,6 +155,7 @@ ArrasRenderer::connect(bool resetFailureCount)
     mFbReceiver->setDenoiseEngine(mCurrentDenoiseEngine);
 
     mProgress = -1;
+    mImageCount = 0;
     mFirstMessageSent = false;
     mUpdateActive = true; // make sure endUpdate() sends a message
     mConnected = true;
@@ -217,12 +221,16 @@ ArrasRenderer::messageHandler(const arras4::api::Message& msg)
                       " status=", frameMsg->getStatus(),
                       " numBuffers=", frameMsg->mHeader.mNumBuffers);
 
-        mFbReceiver->decodeProgressiveFrame(*frameMsg, true, [&]() {} /*no-op callback*/,
-                                            [](const std::string& comment) { logComputationErrors(comment); });
+        {
+            std::lock_guard<std::mutex> fbGuard(mFbMutex);
+            mFbReceiver->decodeProgressiveFrame(*frameMsg, true, [&]() {} /*no-op callback*/,
+                                                [](const std::string& comment) { logComputationErrors(comment); });
 
-        // update progress. This may be -1.0 if mFbReceiver has received no images at all.
-        // After the first received image, it should remain >= 0.0
-        mProgress = mFbReceiver->getProgress();
+            // update progress. This may be -1.0 if mFbReceiver has received no images at all.
+            // After the first received image, it should remain >= 0.0
+            mProgress = mFbReceiver->getProgress();
+            mImageCount = mFbReceiver->getFbActivityCounter();
+        }
 
         // update elapsed seconds
         mElapsedSeconds = mFbReceiver->getElapsedSecFromStart();
@@ -544,11 +552,14 @@ ArrasRenderer::allocate(scene_rdl2::rdl2::RenderOutput* ro, PixelData& pd, const
 bool
 ArrasRenderer::resolve(scene_rdl2::rdl2::RenderOutput* ro, PixelData& pd)
 {
+    std::lock_guard<std::mutex> fbGuard(mFbMutex);
+    if (!mFbReceiver) return false;
+
     // mProgress < 0 indicates that mFbReceiver hasn't received any images yet,
     if (mProgress < 0) return false;
 
     // see if no change since last time
-    unsigned n = mFbReceiver->getFbActivityCounter();
+    unsigned n = mImageCount;
     if (n == pd.filmActivity) return false;
     pd.filmActivity = n;
 
@@ -575,6 +586,12 @@ float
 ArrasRenderer::getProgress() const
 {
     return mProgress > 0.0f ? mProgress : 0.0f;
+}
+
+unsigned
+ArrasRenderer::getImageCount() const
+{
+    return mImageCount;
 }
 
 float
