@@ -22,6 +22,7 @@ class Geometry;
 class GeometrySet;
 class Layer;
 class LayerAssignment;
+class Light;
 class LightSet;
 class Material;
 class RenderOutput;
@@ -296,6 +297,18 @@ public:
     void addLight();
     void removeLight();
 
+    // The registration of a MeshLight made for a mesh with LightAPI applied
+    struct MeshLightState {
+        bool on = false;
+        pxr::TfToken lightLink;
+        pxr::TfToken shadowLink;
+    };
+
+    // Registers light with the light count and categories, or removes it when state is empty.
+    // Rprims sync in parallel and read the categories unlocked, so this only queues it, and
+    // sendPendingDirty() applies it.
+    void setMeshLight(scene_rdl2::rdl2::Light* light, const std::optional<MeshLightState>& state);
+
     bool isHoudini() const { return mIsHoudini; }
     bool getDisableLighting() const { return mDisableLighting; }
     void setDisableLighting(bool v);
@@ -468,6 +481,11 @@ private:
     bool mPendingSubdivisionDirty = false;
     bool mPendingDoubleSidedDirty = false;
     bool mPendingLightsDirty = false;
+    std::map<scene_rdl2::rdl2::Light*, std::optional<MeshLightState>> mPendingMeshLights;
+    // registered mesh lights, used only by sendPendingDirty()
+    std::map<scene_rdl2::rdl2::Light*, MeshLightState> mMeshLights;
+    // Applies the queued mesh light registrations; returns true when any changed
+    bool applyMeshLights();
     bool mCommittedResources = false;
 
     pxr::UsdImagingDelegate* mUsdImagingDelegate = nullptr;

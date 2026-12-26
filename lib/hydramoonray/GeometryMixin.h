@@ -12,6 +12,7 @@
 namespace scene_rdl2 {namespace rdl2 {
     class Geometry;
     class UserData;
+    struct LayerAssignment;
 } }
 
 namespace hdMoonray {
@@ -81,6 +82,9 @@ protected:
     virtual bool isVolume() { return false; }
     // return true if this geometry supports UserData
     virtual bool supportsUserData() { return true; }
+    // may change the material assignment of the whole geometry before it is assigned
+    virtual void adjustAssignment(pxr::HdSceneDelegate* sceneDelegate, RenderDelegate& renderDelegate,
+                                  scene_rdl2::rdl2::LayerAssignment& assignment) {}
 
     // Subclass must fill these in if there are any parts.
     std::vector<std::string> partList;
@@ -100,6 +104,14 @@ protected:
     // restore visibility to what it should be, taking account of "primvar:moonray:visible_xyz"
     // settings. Has no effect if forceInvisible is not in effect.
     void restoreVisibility(pxr::HdSceneDelegate* sceneDelegate);
+
+    // The rays that may see the geometry, within what its "primvar:moonray:visible_xyz"
+    // settings allow
+    enum class RayVisibility { All, CameraOnly, None };
+
+    // Applies rays to the visibility now, unless forceInvisible is in effect, and to the
+    // visibility that restoreVisibility puts back. mGeometry must have an active UpdateGuard.
+    void setRayVisibility(pxr::HdSceneDelegate* sceneDelegate, RayVisibility rays);
 
 private:
     friend class Mesh; // for geometryForMeshLight()
@@ -156,6 +168,10 @@ private:
     bool mMirror = false; // true if xform is a reflection
     bool mUserDataChanged = false;
     bool mForcedInvisible = false;
+    RayVisibility mRayVisibility = RayVisibility::All;
+
+    // sets the visible_xyz attributes from the primvars, limited by mRayVisibility
+    void applyVisibility(pxr::HdSceneDelegate* sceneDelegate);
 
     GeometryMixin(const GeometryMixin&)             = delete;
     GeometryMixin &operator =(const GeometryMixin&) = delete;

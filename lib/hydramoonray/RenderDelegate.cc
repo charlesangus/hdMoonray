@@ -878,6 +878,62 @@ void RenderDelegate::removeLight()
     }
 }
 
+void RenderDelegate::setMeshLight(scene_rdl2::rdl2::Light* light,
+                                  const std::optional<MeshLightState>& state)
+{
+    std::lock_guard<std::mutex> lock(mPendingDirtyMutex);
+    mPendingMeshLights[light] = state;
+}
+
+bool RenderDelegate::applyMeshLights()
+{
+    std::map<scene_rdl2::rdl2::Light*, std::optional<MeshLightState>> pending;
+    {
+        std::lock_guard<std::mutex> lock(mPendingDirtyMutex);
+        pending.swap(mPendingMeshLights);
+    }
+
+    // addLight() and removeLight() may dirty every rprim, so no lock is held here
+    bool categoriesChanged = false;
+    for (const auto& entry : pending) {
+        scene_rdl2::rdl2::Light* light = entry.first;
+        const std::optional<MeshLightState>& state = entry.second;
+        auto registered = mMeshLights.find(light);
+
+        if (registered != mMeshLights.end()) {
+            const MeshLightState& old = registered->second;
+            if (state && state->lightLink == old.lightLink && state->shadowLink == old.shadowLink) {
+                if (state->on != old.on) {
+                    if (state->on) addLight();
+                    else removeLight();
+                    registered->second.on = state->on;
+                }
+                continue;
+            }
+            if (old.on) removeLight();
+            releaseCategory(light, CategoryType::LightLink, old.lightLink);
+            releaseCategory(light, CategoryType::ShadowLink, old.shadowLink);
+            mMeshLights.erase(registered);
+            categoriesChanged = true;
+        }
+
+        if (state) {
+            setCategory(light, CategoryType::LightLink, state->lightLink);
+            setCategory(light, CategoryType::ShadowLink, state->shadowLink);
+            if (state->on) addLight();
+            mMeshLights[light] = *state;
+            categoriesChanged = true;
+        }
+    }
+
+    if (categoriesChanged) {
+        // as for a light sprim's categories, DirtyMaterialId is what makes the rprims assign again
+        markAllRprimsDirty(
+            pxr::HdChangeTracker::DirtyCategories | pxr::HdChangeTracker::DirtyMaterialId);
+    }
+    return categoriesChanged;
+}
+
 void RenderDelegate::setDefaultLight(bool v)
 {
     if (mDefaultLight) {
@@ -1012,6 +1068,8 @@ bool RenderDelegate::sendPendingDirty(pxr::HdRenderIndex& index)
         if (not TF_VERIFY(not index.IsSyncAllInProgress())) return false;
     }
 
+    applyMeshLights();
+
     pxr::HdDirtyBits allRprims;
     std::set<pxr::SdfPath> visibility;
     bool subdivision, doubleSided, lights;
@@ -1033,6 +1091,8 @@ bool RenderDelegate::sendPendingDirty(pxr::HdRenderIndex& index)
         rprimLocators(pxr::HdPrimTypeTokens->mesh, pxr::HdChangeTracker::DirtySubdivTags);
     static const pxr::HdDataSourceLocatorSet meshDoubleSidedLocators =
         rprimLocators(pxr::HdPrimTypeTokens->mesh, pxr::HdChangeTracker::DirtyDoubleSided);
+    static const pxr::HdDataSourceLocatorSet meshPrimvarLocators =
+        rprimLocators(pxr::HdPrimTypeTokens->mesh, pxr::HdChangeTracker::DirtyPrimvar);
 
     pxr::HdSceneIndexObserver::DirtiedPrimEntries entries;
     if (allRprims) {
@@ -1061,6 +1121,10 @@ bool RenderDelegate::sendPendingDirty(pxr::HdRenderIndex& index)
     if (lights) {
         for (const pxr::HdSprim* p : mLights)
             entries.emplace_back(p->GetId(), wholePrim);
+        // a mesh reads its light inputs when its primvars are dirty
+        for (const Mesh* p : mMeshes) {
+            if (p->isMeshLight()) entries.emplace_back(p->GetId(), meshPrimvarLocators);
+        }
     }
     if (entries.empty()) return false;
     hdMoonray::dirtyPrims(index, entries);

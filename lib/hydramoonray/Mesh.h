@@ -7,6 +7,10 @@
 #include "GeometryMixin.h"
 #include <pxr/imaging/hd/mesh.h>
 
+namespace scene_rdl2 {namespace rdl2 {
+    class Light;
+} }
+
 namespace hdMoonray {
 
 /// A representation of a subdivision surface or poly-mesh object.
@@ -34,6 +38,10 @@ public:
     // Whether the topology last synced has a subdivision scheme, so that the
     // subdivision render settings apply to it. Read only outside rprim sync.
     bool hasSubdivisionScheme() const { return mHasSubdivisionScheme; }
+
+    // Whether the mesh has LightAPI applied and makes a MoonRay MeshLight. Read only outside
+    // rprim sync.
+    bool isMeshLight() const { return mMeshLight != nullptr; }
 
 protected:
     // Hydra overrides
@@ -64,6 +72,11 @@ private:
     bool dropHoleEntries(const pxr::TfToken& name, const pxr::VtValue& value,
                          const pxr::HdInterpolation& interp, pxr::VtValue& out);
 
+    void syncMeshLight(pxr::HdSceneDelegate* sceneDelegate, RenderDelegate& renderDelegate,
+                       pxr::HdDirtyBits dirtyBits);
+    void syncMeshLightGeometry(RenderDelegate& renderDelegate);
+    void releaseMeshLight(pxr::HdSceneDelegate* sceneDelegate, RenderDelegate& renderDelegate);
+
     // MoonRay meshes have no hole attribute, so hole faces are removed from the
     // topology and from every per-face and per-face-vertex primvar.
     bool mHasHoles = false;
@@ -72,6 +85,13 @@ private:
     std::vector<int> mKeptFaces;      // old index of each surviving face
     std::vector<int> mKeptCorners;    // old face-vertex index of each surviving corner
     std::set<pxr::TfToken> mHoleRemapWarned;
+
+    // MoonRay will not light from geometry in the render layer, so the MeshLight references
+    // a polygon copy of mGeometry that is in no layer.
+    bool mIsLight = false;
+    bool mWarnedInstancedLight = false;
+    scene_rdl2::rdl2::Light* mMeshLight = nullptr;
+    scene_rdl2::rdl2::Geometry* mMeshLightGeometry = nullptr;
 };
 
 }

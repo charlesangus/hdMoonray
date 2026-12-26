@@ -13,6 +13,7 @@
 
 // 
 #include "Mesh.h"
+#include "Light.h"
 #include "RenderDelegate.h"
 #include "Material.h"
 #include "HdmLog.h"
@@ -30,8 +31,10 @@
 #include <set>
 #include <vector>
 #include <pxr/imaging/hd/meshUtil.h>
+#include <pxr/imaging/hd/tokens.h>
 #include <pxr/imaging/pxOsd/tokens.h>
 #include <scene_rdl2/scene/rdl2/Geometry.h>
+#include <scene_rdl2/scene/rdl2/Light.h>
 #include <scene_rdl2/scene/rdl2/UserData.h>
 
 #include <iostream>
@@ -74,6 +77,9 @@ const std::string rdlAttrSubdCornerIndices("subd_corner_indices");
 const std::string rdlAttrSubdCornerSharpnesses("subd_corner_sharpnesses");
 const std::string rdlAttrNormalList("normal_list");
 const std::string rdlAttrUvList("uv_list");
+const std::string rdlClassMeshLight("MeshLight");
+const TfToken materialGlowTintsLightToken("materialGlowTintsLight");
+const TfToken noMaterialResponseToken("noMaterialResponse");
 }
 
 namespace hdMoonray {
@@ -94,8 +100,10 @@ Mesh::Mesh(SdfPath const& id) :
 void
 Mesh::Finalize(HdRenderParam* renderParam)
 {
+    RenderDelegate& renderDelegate(RenderDelegate::get(renderParam));
+    releaseMeshLight(nullptr, renderDelegate);
     // causes geometry to be hidden
-    resetGeometryObject(RenderDelegate::get(renderParam));
+    resetGeometryObject(renderDelegate);
 }
 
 HdDirtyBits
@@ -563,9 +571,154 @@ Mesh::Sync(HdSceneDelegate *sceneDelegate,
         *dirtyBits |= HdChangeTracker::DirtyPrimvar;
     }
 
+    const HdDirtyBits syncedBits = *dirtyBits;
     syncAll(rdlClassMesh, sceneDelegate, renderDelegate, dirtyBits, reprToken);
+    syncMeshLight(sceneDelegate, renderDelegate, syncedBits);
 
     hdmLogSyncEnd(GetId());
+}
+
+void
+Mesh::syncMeshLight(HdSceneDelegate* sceneDelegate,
+                    RenderDelegate& renderDelegate,
+                    HdDirtyBits dirtyBits)
+{
+    const SdfPath& id = GetId();
+    if (dirtyBits & HdChangeTracker::DirtyPrimvar) {
+        mIsLight = sceneDelegate->GetLightParamValue(id, HdTokens->isLight).GetWithDefault<bool>(false);
+    }
+    const bool instanced = !GetInstancerId().IsEmpty();
+    if (mIsLight && instanced && !mWarnedInstancedLight) {
+        // a MeshLight lights from a single placement of its geometry
+        Logger::warn(id, ": MoonRay cannot light from an instanced mesh; its light inputs are ignored");
+        mWarnedInstancedLight = true;
+    }
+    if (!mIsLight || instanced || !mGeometry) {
+        releaseMeshLight(sceneDelegate, renderDelegate);
+        return;
+    }
+
+    if (!mMeshLight) {
+        scene_rdl2::rdl2::SceneObject* object =
+            renderDelegate.createSceneObject(rdlClassMeshLight, id.GetString() + "_meshLight");
+        mMeshLight = object ? object->asA<scene_rdl2::rdl2::Light>() : nullptr;
+        if (!mMeshLight) return;
+        // RDL objects cannot be deleted, so this may be one left by an earlier mesh
+        UpdateGuard guard(renderDelegate, mMeshLight);
+        mMeshLight->resetAllToDefault();
+    }
+    syncMeshLightGeometry(renderDelegate);
+    if (!mMeshLightGeometry) {
+        releaseMeshLight(sceneDelegate, renderDelegate);
+        return;
+    }
+
+    float intensity = 0.0f;
+    if (!renderDelegate.getDisableLighting() && IsVisible()) {
+        VtValue val = sceneDelegate->GetLightParamValue(id, HdLightTokens->intensity);
+        intensity = val.IsHolding<float>() ? val.UncheckedGet<float>() : 1.0f;
+    }
+    const TfToken syncMode = sceneDelegate->GetLightParamValue(id, HdTokens->materialSyncMode)
+        .GetWithDefault<TfToken>(materialGlowTintsLightToken);
+    const bool lightOnly = syncMode == noMaterialResponseToken;
+
+    RenderDelegate::MeshLightState state;
+    state.on = intensity > 0;
+    state.lightLink = sceneDelegate->GetLightParamValue(id, HdTokens->lightLink).GetWithDefault<TfToken>();
+    state.shadowLink = sceneDelegate->GetLightParamValue(id, HdTokens->shadowLink).GetWithDefault<TfToken>();
+
+    {
+        UpdateGuard guard(renderDelegate, mMeshLight);
+        syncLightInputs(mMeshLight, id, sceneDelegate, renderDelegate, HdPrimTypeTokens->mesh, false);
+        mMeshLight->set("geometry", static_cast<scene_rdl2::rdl2::SceneObject*>(mMeshLightGeometry));
+        mMeshLight->set(scene_rdl2::rdl2::Light::sIntensityKey,
+                        rdlLightIntensity(mMeshLight, intensity, renderDelegate));
+        syncLightFilters(mMeshLight, id, sceneDelegate, renderDelegate);
+
+        if (syncMode == materialGlowTintsLightToken) {
+            const SdfPath& materialId = GetMaterialId();
+            const Material* material = materialId.IsEmpty() ? nullptr : static_cast<const Material*>(
+                sceneDelegate->GetRenderIndex().GetSprim(HdPrimTypeTokens->material, materialId));
+            const std::optional<GfVec3f> emission =
+                material ? material->constantEmissiveColor() : std::nullopt;
+            if (emission) {
+                scene_rdl2::rdl2::Rgb color = mMeshLight->get(scene_rdl2::rdl2::Light::sColorKey);
+                color.r *= (*emission)[0];
+                color.g *= (*emission)[1];
+                color.b *= (*emission)[2];
+                mMeshLight->set(scene_rdl2::rdl2::Light::sColorKey, color);
+            }
+        }
+
+        // Camera rays see the mesh's own material unless the mode leaves it no response.
+        constexpr int forceOff = 0, forceOn = 1;
+        mMeshLight->set(scene_rdl2::rdl2::Light::sVisibleInCameraKey, lightOnly ? forceOn : forceOff);
+        mMeshLight->set(scene_rdl2::rdl2::Light::sOnKey, state.on);
+    }
+
+    {
+        // Secondary rays see the light, so they must not also see the mesh's emission, and a
+        // light sample's shadow ray must not stop at the mesh it lies on.
+        UpdateGuard guard(renderDelegate, mGeometry);
+        setRayVisibility(sceneDelegate, lightOnly ? RayVisibility::None : RayVisibility::CameraOnly);
+    }
+
+    renderDelegate.setMeshLight(mMeshLight, state);
+}
+
+void
+Mesh::syncMeshLightGeometry(RenderDelegate& renderDelegate)
+{
+    if (!mMeshLightGeometry) {
+        scene_rdl2::rdl2::SceneObject* object =
+            renderDelegate.createSceneObject(rdlClassMesh, GetId().GetString() + "_meshLightGeometry");
+        if (!object) return;
+        mMeshLightGeometry = object->asA<scene_rdl2::rdl2::Geometry>();
+        if (!mMeshLightGeometry) return;
+        {
+            UpdateGuard guard(renderDelegate, mMeshLightGeometry);
+            mMeshLightGeometry->resetAllToDefault();
+        }
+        // in a geometry set, so that MoonRay loads it, but in no layer
+        renderDelegate.addUnassigned(mMeshLightGeometry);
+    }
+
+    // The visibility of mGeometry is the mesh's own in the render layer, and a MeshLight takes
+    // only polygon meshes, so a subdivision mesh lights from its control cage.
+    static const std::set<std::string> notCopied = {
+        "visible_in_camera", "visible_shadow",
+        "visible_diffuse_reflection", "visible_diffuse_transmission",
+        "visible_glossy_reflection", "visible_glossy_transmission",
+        "visible_mirror_reflection", "visible_mirror_transmission",
+        "visible_volume", rdlAttrIsSubd };
+
+    UpdateGuard guard(renderDelegate, mMeshLightGeometry);
+    const scene_rdl2::rdl2::SceneClass& sceneClass = mMeshLightGeometry->getSceneClass();
+    for (auto it = sceneClass.beginAttributes(); it != sceneClass.endAttributes(); ++it) {
+        const scene_rdl2::rdl2::Attribute& attr = **it;
+        if (notCopied.count(attr.getName())) continue;
+        mMeshLightGeometry->copyValues(attr, *mGeometry);
+        if (attr.isBindable() && mMeshLightGeometry->getBinding(attr) != mGeometry->getBinding(attr)) {
+            mMeshLightGeometry->setBinding(attr, mGeometry->getBinding(attr));
+        }
+    }
+    mMeshLightGeometry->set(rdlAttrIsSubd, false);
+}
+
+void
+Mesh::releaseMeshLight(HdSceneDelegate* sceneDelegate, RenderDelegate& renderDelegate)
+{
+    if (!mMeshLight) return;
+    {
+        UpdateGuard guard(renderDelegate, mMeshLight);
+        mMeshLight->set(scene_rdl2::rdl2::Light::sOnKey, false);
+    }
+    renderDelegate.setMeshLight(mMeshLight, std::nullopt);
+    mMeshLight = nullptr;
+    if (sceneDelegate && mGeometry) {
+        UpdateGuard guard(renderDelegate, mGeometry);
+        setRayVisibility(sceneDelegate, RayVisibility::All);
+    }
 }
  
 }

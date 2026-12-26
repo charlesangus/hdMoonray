@@ -189,59 +189,98 @@ colorTemperatureToRGB(float kelvin)
                         scene_rdl2::math::clamp(b, 0.0f, 1.0f));
 }
 
+pxr::GfVec3f
+luxLightColor(const pxr::SdfPath& id, pxr::HdSceneDelegate* sceneDelegate)
+{
+    pxr::GfVec3f color(1.0f);
+    pxr::VtValue val = sceneDelegate->GetLightParamValue(id, pxr::HdLightTokens->color);
+    if (val.IsHolding<pxr::GfVec3f>()) color = val.UncheckedGet<pxr::GfVec3f>();
+    val = sceneDelegate->GetLightParamValue(id, pxr::HdLightTokens->enableColorTemperature);
+    if (val.IsHolding<bool>() && val.UncheckedGet<bool>()) {
+        val = sceneDelegate->GetLightParamValue(id, pxr::HdLightTokens->colorTemperature);
+        if (val.IsHolding<float>()) {
+            const float temperature = val.UncheckedGet<float>();
+
+            // This was originally using the function pxr::UsdLuxBlackbodyTemperatureAsRgb
+            // to do the conversion.   However there was a noticeable difference in the color
+            // compared to the Karma renderer.   To better match this we use the algorithm
+            // from the following site:
+            // https://tannerhelland.com/2012/09/18/convert-temperature-rgb-algorithm-code.html
+            pxr::GfVec3f  tempRgb = colorTemperatureToRGB(temperature);
+            color[0] *= tempRgb[0];
+            color[1] *= tempRgb[1];
+            color[2] *= tempRgb[2];
+        }
+    }
+    return color;
+}
+
 void
 Light::syncParams(const pxr::SdfPath& id,
                   pxr::HdSceneDelegate *sceneDelegate,
                   RenderDelegate& renderDelegate)
 {
     const SceneClass& sceneClass = mLight->getSceneClass();
+    for (auto it = sceneClass.beginAttributes(); it != sceneClass.endAttributes(); ++it) {
+        if ((*it)->getName() != "geometry") continue;
+        // geometry light support is not reliable in this version of Hydra, since access to
+        // a geometry prim from a light is not anticipated. Correct solution is to use a
+        // Mesh prim with LightAPI applied
+        pxr::VtValue relval = sceneDelegate->Get(id, geometryToken);
+        // This relies on our custom GeometryLight adapter, which returns a path taken from
+        // the rel geometry property. It can be broken by the pxr adapter taking precedence,
+        // which will simply report that GeometryLight is not supported yet.
+        if (relval.IsHolding<pxr::SdfPath>()) {
+            // Given the path from rel geometry, we need to get the corresponding rprim, and
+            // thence the RDL geometry object. This implementation is not safe, because it
+            // assumes that the geom uses the same delegate as the light, but I don't think 
+            // there is an alternative in Hydra 1
+            pxr::SdfPath geomPath = relval.UncheckedGet<pxr::SdfPath>();
+            geomPath.ReplacePrefix(pxr::SdfPath::AbsoluteRootPath(), sceneDelegate->GetDelegateID());
+            pxr::HdRprim* prim = const_cast<pxr::HdRprim*>(sceneDelegate->GetRenderIndex().GetRprim(geomPath));
+            Mesh* mesh = dynamic_cast<Mesh*>(prim);
+            if (mesh) {
+                // geometry sync should not be running in parallel with light sync
+                scene_rdl2::rdl2::SceneObject* geom = mesh->geometryForMeshLight(renderDelegate);
+                if (geom) {
+                    mLight->set("geometry",geom);
+                } 
+            } 
+        } 
+        break;
+    }
+
+    syncLightInputs(mLight, id, sceneDelegate, renderDelegate, mType, mRectToSpotlight);
+}
+
+void
+syncLightInputs(scene_rdl2::rdl2::Light* light,
+                const pxr::SdfPath& id,
+                pxr::HdSceneDelegate *sceneDelegate,
+                RenderDelegate& renderDelegate,
+                const pxr::TfToken& luxType,
+                bool rectToSpotlight)
+{
+    const SceneClass& sceneClass = light->getSceneClass();
 
     for (auto it = sceneClass.beginAttributes(); it != sceneClass.endAttributes(); ++it) {
         const std::string& attrName = (*it)->getName();
 
-        // attributes directly updated by Sync():
-        if (attrName == "on" || attrName == "node_xform" || attrName == "intensity") continue;
-
-        if (attrName == "geometry") {
-            // geometry light support is not reliable in this version of Hydra, since access to
-            // a geometry prim from a light is not anticipated. Correct solution is to use a
-            // Mesh prim with LightAPI applied
-            pxr::VtValue relval = sceneDelegate->Get(id, geometryToken);
-            // This relies on our custom GeometryLight adapter, which returns a path taken from
-            // the rel geometry property. It can be broken by the pxr adapter taking precedence,
-            // which will simply report that GeometryLight is not supported yet.
-            if (relval.IsHolding<pxr::SdfPath>()) {
-                // Given the path from rel geometry, we need to get the corresponding rprim, and
-                // thence the RDL geometry object. This implementation is not safe, because it
-                // assumes that the geom uses the same delegate as the light, but I don't think 
-                // there is an alternative in Hydra 1
-                pxr::SdfPath geomPath = relval.UncheckedGet<pxr::SdfPath>();
-                geomPath.ReplacePrefix(pxr::SdfPath::AbsoluteRootPath(), sceneDelegate->GetDelegateID());
-                pxr::HdRprim* prim = const_cast<pxr::HdRprim*>(sceneDelegate->GetRenderIndex().GetRprim(geomPath));
-                Mesh* mesh = dynamic_cast<Mesh*>(prim);
-                if (mesh) {
-                    // geometry sync should not be running in parallel with light sync
-                    scene_rdl2::rdl2::SceneObject* geom = mesh->geometryForMeshLight(renderDelegate);
-                    if (geom) {
-                        mLight->set("geometry",geom);
-                    } 
-                } 
-            } 
-            continue;
-        }
+        if (attrName == "on" || attrName == "node_xform" || attrName == "intensity" ||
+            attrName == "geometry") continue;
 
         // check if attr is set by a moonray::name property
         std::string moonrayName = "moonray:"+attrName;
         pxr::VtValue val = sceneDelegate->GetLightParamValue(id, pxr::TfToken(moonrayName));
         if (!val.IsEmpty()) {
-            ValueConverter::setAttribute(mLight, *it, val);
+            ValueConverter::setAttribute(light, *it, val);
             continue;
         }
 
         // UsdLux normalize divides by the world-space area alone. MoonRay's default scene-scale
         // mode also divides by pi and by scene_scale squared, which hdMoonray never sets.
         if (attrName == "apply_scene_scale" && renderDelegate.getMatchLightLevels()) {
-            mLight->set(AttributeKey<Bool>(**it), false);
+            light->set(AttributeKey<Bool>(**it), false);
             continue;
         }
 
@@ -268,7 +307,7 @@ Light::syncParams(const pxr::SdfPath& id,
                 float coneAngle = 90; // Lux default value
                 val = sceneDelegate->GetLightParamValue(id, pxr::HdLightTokens->shapingConeAngle);
                 if (val.IsHolding<float>()) coneAngle = val.UncheckedGet<float>();
-                mLight->set(AttributeKey<float>(**it), 2 * coneAngle);
+                light->set(AttributeKey<float>(**it), 2 * coneAngle);
                 continue;
 
             } else if (luxName == pxr::HdLightTokens->shapingConeSoftness) {
@@ -282,10 +321,10 @@ Light::syncParams(const pxr::SdfPath& id,
                 if (softness > 0) {
                     innerConeAngle = (softness < 1) ? coneAngle * (1 - softness) : 0.0f;
                 }
-                mLight->set(AttributeKey<float>(**it), 2 * innerConeAngle);
+                light->set(AttributeKey<float>(**it), 2 * innerConeAngle);
                 continue;
 
-            } else if (luxName == pxr::HdLightTokens->radius && mRectToSpotlight == true) {
+            } else if (luxName == pxr::HdLightTokens->radius && rectToSpotlight) {
                 // Since rect lights with shaping are converted to spotlights, we approximate
                 // the rect light area using the spotlight's lens_radius parameter.
                 float width = 1.0f;
@@ -295,55 +334,53 @@ Light::syncParams(const pxr::SdfPath& id,
                 val = sceneDelegate->GetLightParamValue(id, pxr::HdLightTokens->height);
                 if (val.IsHolding<float>()) height = val.UncheckedGet<float>();
                 const float radius = scene_rdl2::math::sqrt((width * height) / scene_rdl2::math::sPi);
-                mLight->set(AttributeKey<float>(**it), radius);
+                light->set(AttributeKey<float>(**it), radius);
                 continue;
             } else if (luxName == pxr::HdLightTokens->color) {
-                pxr::GfVec3f color(1.0f);
-                val = sceneDelegate->GetLightParamValue(id, luxName);
-                if (val.IsHolding<pxr::GfVec3f>()) color = val.UncheckedGet<pxr::GfVec3f>();
-                val = sceneDelegate->GetLightParamValue(id, pxr::HdLightTokens->enableColorTemperature);
-                if (val.IsHolding<bool>() && val.UncheckedGet<bool>()) {
-                    val = sceneDelegate->GetLightParamValue(id, pxr::HdLightTokens->colorTemperature);
-                    if (val.IsHolding<float>()) {
-                        const float temperature = val.UncheckedGet<float>();
-
-                        // This was originally using the function pxr::UsdLuxBlackbodyTemperatureAsRgb
-                        // to do the conversion.   However there was a noticeable difference in the color
-                        // compared to the Karma renderer.   To better match this we use the algorithm
-                        // from the following site:
-                        // https://tannerhelland.com/2012/09/18/convert-temperature-rgb-algorithm-code.html
-                        pxr::GfVec3f  tempRgb = colorTemperatureToRGB(temperature);
-                        color[0] *= tempRgb[0];
-                        color[1] *= tempRgb[1];
-                        color[2] *= tempRgb[2];
-                    }
-                }
-                mLight->set(AttributeKey<scene_rdl2::rdl2::Rgb>(**it), reinterpret_cast<scene_rdl2::rdl2::Rgb&>(color));
+                pxr::GfVec3f color = luxLightColor(id, sceneDelegate);
+                light->set(AttributeKey<scene_rdl2::rdl2::Rgb>(**it), reinterpret_cast<scene_rdl2::rdl2::Rgb&>(color));
                 continue;
 
             } else {
                 // special case: Lux CylinderLight uses "length" where rdl2 uses "height"
-                if (luxName == pxr::HdLightTokens->height && mType == pxr::HdPrimTypeTokens->cylinderLight) {
+                if (luxName == pxr::HdLightTokens->height && luxType == pxr::HdPrimTypeTokens->cylinderLight) {
                     luxName = pxr::HdLightTokens->length;
                 }
                 // schema will cause correct default to be returned
                 val = sceneDelegate->GetLightParamValue(id, luxName);
                 if (!val.IsEmpty()) {
-                    ValueConverter::setAttribute(mLight, *it, val);
+                    ValueConverter::setAttribute(light, *it, val);
                     continue;
                 }
             }
         }
 
         // no setting, so reset to default
-        ValueConverter::setDefault(mLight, *it);
+        ValueConverter::setDefault(light, *it);
     }
 }
 
+float
+rdlLightIntensity(const scene_rdl2::rdl2::Light* light,
+                  float intensity,
+                  RenderDelegate& renderDelegate)
+{
+    const SceneClass& sceneClass = light->getSceneClass();
+    if (renderDelegate.getMatchLightLevels() && sceneClass.getName() == "DistantLight" &&
+        light->get(sceneClass.getAttributeKey<Bool>("normalized"))) {
+        // A normalized MoonRay DistantLight makes a white Lambertian surface it lights head-on
+        // reflect radiance equal to the intensity, an irradiance of pi times the intensity.
+        // UsdLux makes the irradiance itself equal to the intensity.
+        return intensity * scene_rdl2::math::sOneOverPi;
+    }
+    return intensity;
+}
+
 void
-Light::syncFilterList(const pxr::SdfPath& id,
-                      pxr::HdSceneDelegate *sceneDelegate,
-                      RenderDelegate& renderDelegate)
+syncLightFilters(scene_rdl2::rdl2::Light* light,
+                 const pxr::SdfPath& id,
+                 pxr::HdSceneDelegate *sceneDelegate,
+                 RenderDelegate& renderDelegate)
 {
     pxr::VtValue val = sceneDelegate->GetLightParamValue(id, pxr::TfToken(pxr::HdTokens->filters));
     if (!val.IsHolding<pxr::SdfPathVector>()) {
@@ -357,7 +394,7 @@ Light::syncFilterList(const pxr::SdfPath& id,
             filters.push_back(filter);
         }
     }
-    mLight->set(scene_rdl2::rdl2::Light::sLightFiltersKey,filters);
+    light->set(scene_rdl2::rdl2::Light::sLightFiltersKey,filters);
 }
 
 void
@@ -401,17 +438,9 @@ Light::Sync(pxr::HdSceneDelegate *sceneDelegate,
     if ((*dirtyBits) & pxr::HdLight::DirtyParams) {
         setOn(intensity > 0, renderDelegate);
         syncParams(id, sceneDelegate, renderDelegate);
-        float rdlIntensity = intensity;
-        const SceneClass& sceneClass = mLight->getSceneClass();
-        if (renderDelegate.getMatchLightLevels() && sceneClass.getName() == "DistantLight" &&
-            mLight->get(sceneClass.getAttributeKey<Bool>("normalized"))) {
-            // A normalized MoonRay DistantLight makes a white Lambertian surface it lights head-on
-            // reflect radiance equal to the intensity, an irradiance of pi times the intensity.
-            // UsdLux makes the irradiance itself equal to the intensity.
-            rdlIntensity *= scene_rdl2::math::sOneOverPi;
-        }
-        mLight->set(scene_rdl2::rdl2::Light::sIntensityKey, rdlIntensity);
-        syncFilterList(id, sceneDelegate, renderDelegate);
+        mLight->set(scene_rdl2::rdl2::Light::sIntensityKey,
+                    rdlLightIntensity(mLight, intensity, renderDelegate));
+        syncLightFilters(mLight, id, sceneDelegate, renderDelegate);
         // querying "lightLink" will return a token used to name the "category" that
         // holds all geometry that this light links to. This value will later be
         // returned as one of the entries if any of the linked geometry calls GetCategories().

@@ -238,6 +238,7 @@ GeometryMixin::assign(HdSceneDelegate* sceneDelegate,
                           sceneDelegate, 
                           &rprim, 
                           isVolume());
+            adjustAssignment(sceneDelegate, renderDelegate, assignment);
 
             // add the assignment to the Layer table
             renderDelegate.assign(mGeometry, assignment);
@@ -316,10 +317,30 @@ GeometryMixin::restoreVisibility(HdSceneDelegate* sceneDelegate)
 {
     // check that we are in a forced invisible state
     if (!mForcedInvisible) return;
+    applyVisibility(sceneDelegate);
+    mForcedInvisible = false;
+}
+
+void
+GeometryMixin::setRayVisibility(HdSceneDelegate* sceneDelegate, RayVisibility rays)
+{
+    if (rays == mRayVisibility && rays == RayVisibility::All) return;
+    mRayVisibility = rays;
+    if (!mForcedInvisible) applyVisibility(sceneDelegate);
+}
+
+void
+GeometryMixin::applyVisibility(HdSceneDelegate* sceneDelegate)
+{
     // we have to reread every primvar that affects visibility
     for (const auto& i : visibleAttrs) {
+        bool vis = mRayVisibility == RayVisibility::All ||
+            (mRayVisibility == RayVisibility::CameraOnly && &i.moonrayKey == &Geometry::sVisibleCamera);
+        if (!vis) {
+            mGeometry->set(i.moonrayKey, false);
+            continue;
+        }
         VtValue val = rprim.GetPrimvar(sceneDelegate, i.usdKey);
-        bool vis = true;
         // allow the primvars to be int or bool
         // a constant primvar may arrive as a one-element array
         if (val.IsHolding<pxr::VtArray<bool>>() && val.UncheckedGet<pxr::VtArray<bool>>().size() == 1)
@@ -330,7 +351,6 @@ GeometryMixin::restoreVisibility(HdSceneDelegate* sceneDelegate)
         else if (val.IsHolding<int>()) vis = (val.UncheckedGet<int>() != 0);
         mGeometry->set(i.moonrayKey, vis);
     }
-    mForcedInvisible = false;
 }
 
 }

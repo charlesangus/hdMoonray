@@ -6,8 +6,11 @@
 #include <pxr/imaging/hd/material.h>
 #include <pxr/imaging/hd/rprim.h>
 
+#include <pxr/base/gf/vec3f.h>
+
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -45,6 +48,10 @@ public:
 
     // True if usdview has enabled scene material
     bool isEnabled() const;
+
+    // The emissiveColor of the "surface" terminal when it is a UsdPreviewSurface with nothing
+    // connected to that input; empty for any other material, or when scene materials are off.
+    std::optional<pxr::GfVec3f> constantEmissiveColor() const;
 
     // Returns the "surface" terminal. Returns default if blank, error material if not found or other error
     scene_rdl2::rdl2::Material* getMaterial(RenderDelegate&, pxr::HdSceneDelegate*, const pxr::HdRprim*);

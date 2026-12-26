@@ -266,6 +266,33 @@ bool Material::isEnabled() const
     return mResource.IsHolding<pxr::HdMaterialNetworkMap>();
 }
 
+std::optional<pxr::GfVec3f>
+Material::constantEmissiveColor() const
+{
+    static const pxr::TfToken emissiveColor("emissiveColor");
+    static const pxr::TfToken previewSurface("UsdPreviewSurface");
+    static const pxr::TfToken mtlxPreviewSurface("ND_UsdPreviewSurface_surfaceshader");
+
+    if (not isEnabled()) return std::nullopt;
+    const pxr::HdMaterialNetworkMap& networkmap = mResource.UncheckedGet<pxr::HdMaterialNetworkMap>();
+    auto i = networkmap.map.find(pxr::HdMaterialTerminalTokens->surface);
+    if (i == networkmap.map.end() || i->second.nodes.empty()) return std::nullopt;
+
+    const pxr::HdMaterialNetwork& network = i->second;
+    const pxr::HdMaterialNode& terminal = network.nodes.back();
+    if (terminal.identifier != previewSurface && terminal.identifier != mtlxPreviewSurface) {
+        return std::nullopt;
+    }
+    for (const pxr::HdMaterialRelationship& rel : network.relationships) {
+        if (rel.outputId == terminal.path && rel.outputName == emissiveColor) return std::nullopt;
+    }
+    auto param = terminal.parameters.find(emissiveColor);
+    if (param == terminal.parameters.end()) return pxr::GfVec3f(0.0f);
+    if (param->second.IsHolding<pxr::GfVec3f>()) return param->second.UncheckedGet<pxr::GfVec3f>();
+    if (param->second.IsHolding<pxr::GfVec3d>()) return pxr::GfVec3f(param->second.UncheckedGet<pxr::GfVec3d>());
+    return std::nullopt;
+}
+
 // Build the tree of shaders, return the final output
 // Returns null if the terninal does not exist, returns error shader on other errors
 // The geom is for finding coordSys bindings

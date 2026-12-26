@@ -8,8 +8,13 @@
 #include <pxr/imaging/hd/dependencyForwardingSceneIndex.h>
 #include <pxr/imaging/hd/dependencySchema.h>
 #include <pxr/imaging/hd/filteringSceneIndex.h>
+#include <pxr/imaging/hd/lightSchema.h>
 #include <pxr/imaging/hd/mapContainerDataSource.h>
+#include <pxr/imaging/hd/materialBindingSchema.h>
+#include <pxr/imaging/hd/materialBindingsSchema.h>
+#include <pxr/imaging/hd/materialSchema.h>
 #include <pxr/imaging/hd/overlayContainerDataSource.h>
+#include <pxr/imaging/hd/primvarsSchema.h>
 #include <pxr/imaging/hd/renderIndex.h>
 #include <pxr/imaging/hd/retainedDataSource.h>
 #include <pxr/imaging/hd/sceneIndexPluginRegistry.h>
@@ -26,6 +31,8 @@ namespace {
 
 TF_DEFINE_PRIVATE_TOKENS(_tokens,
     (hdMoonray_volumeFieldBindingToDependency)
+    (hdMoonray_lightToPrimvars)
+    (hdMoonray_materialBindingsToDependency)
 );
 
 HdDataSourceBaseHandle
@@ -66,6 +73,87 @@ bindingDependency()
                 .Build());
     return dependency;
 }
+
+HdLocatorDataSourceHandle
+locatorDataSource(const HdDataSourceLocator& locator)
+{
+    return HdRetainedTypedSampledDataSource<HdDataSourceLocator>::New(locator);
+}
+
+// A mesh or volume with LightAPI reads its light inputs, and the emission of its material, when
+// its primvars are dirty: no rprim dirty bit stands for its light or its material's network.
+class GeometryLightPrimDataSource final : public HdContainerDataSource
+{
+public:
+    HD_DECLARE_DATASOURCE(GeometryLightPrimDataSource);
+
+    TfTokenVector GetNames() override
+    {
+        TfTokenVector names = mInput->GetNames();
+        if (std::find(names.begin(), names.end(), HdDependenciesSchema::GetSchemaToken()) ==
+            names.end()) {
+            names.push_back(HdDependenciesSchema::GetSchemaToken());
+        }
+        return names;
+    }
+
+    HdDataSourceBaseHandle Get(const TfToken& name) override
+    {
+        if (name != HdDependenciesSchema::GetSchemaToken()) {
+            return mInput->Get(name);
+        }
+
+        static const HdLocatorDataSourceHandle primvars =
+            locatorDataSource(HdPrimvarsSchema::GetDefaultLocator());
+        static const HdLocatorDataSourceHandle light =
+            locatorDataSource(HdLightSchema::GetDefaultLocator());
+        static const HdLocatorDataSourceHandle material =
+            locatorDataSource(HdMaterialSchema::GetDefaultLocator());
+        static const HdLocatorDataSourceHandle bindings =
+            locatorDataSource(HdMaterialBindingsSchema::GetDefaultLocator());
+        static const HdLocatorDataSourceHandle dependencies =
+            locatorDataSource(HdDependenciesSchema::GetDefaultLocator());
+
+        TfTokenVector names = {
+            _tokens->hdMoonray_lightToPrimvars,
+            _tokens->hdMoonray_materialBindingsToDependency };
+        std::vector<HdDataSourceBaseHandle> values = {
+            HdDependencySchema::Builder()
+                .SetDependedOnDataSourceLocator(light)
+                .SetAffectedDataSourceLocator(primvars)
+                .Build(),
+            // the forwarding scene index only recomputes a prim's dependencies when its
+            // __dependencies are dirtied
+            HdDependencySchema::Builder()
+                .SetDependedOnDataSourceLocator(bindings)
+                .SetAffectedDataSourceLocator(dependencies)
+                .Build() };
+
+        if (HdContainerDataSourceHandle purposes =
+                HdMaterialBindingsSchema::GetFromParent(mInput).GetContainer()) {
+            for (const TfToken& purpose : purposes->GetNames()) {
+                HdMaterialBindingSchema binding(HdContainerDataSource::Cast(purposes->Get(purpose)));
+                HdPathDataSourceHandle path = binding.GetPath();
+                if (not path) continue;
+                names.push_back(TfToken("hdMoonray_lightMaterial_" + purpose.GetString()));
+                values.push_back(HdDependencySchema::Builder()
+                    .SetDependedOnPrimPath(path)
+                    .SetDependedOnDataSourceLocator(material)
+                    .SetAffectedDataSourceLocator(primvars)
+                    .Build());
+            }
+        }
+
+        return HdOverlayContainerDataSource::New(
+            HdDependenciesSchema::GetFromParent(mInput).GetContainer(),
+            HdRetainedContainerDataSource::New(names.size(), names.data(), values.data()));
+    }
+
+private:
+    GeometryLightPrimDataSource(const HdContainerDataSourceHandle& input) : mInput(input) {}
+
+    const HdContainerDataSourceHandle mInput;
+};
 
 class VolumePrimDataSource final : public HdContainerDataSource
 {
@@ -138,7 +226,8 @@ protected:
 
 TF_DECLARE_REF_PTRS(DependencySceneIndex);
 
-// Declares, on each volume, a dependency on every field bound to it.
+// Declares, on each volume, a dependency on every field bound to it, and on each mesh or volume
+// with LightAPI, the dependencies of GeometryLightPrimDataSource.
 class DependencySceneIndex final : public PassThroughSceneIndex
 {
 public:
@@ -150,7 +239,12 @@ public:
     HdSceneIndexPrim GetPrim(const SdfPath& primPath) const override
     {
         HdSceneIndexPrim prim = _GetInputSceneIndex()->GetPrim(primPath);
-        if (prim.dataSource && prim.primType == HdPrimTypeTokens->volume) {
+        if (not prim.dataSource) return prim;
+        if ((prim.primType == HdPrimTypeTokens->mesh || prim.primType == HdPrimTypeTokens->volume) &&
+            HdLightSchema::GetFromParent(prim.dataSource)) {
+            prim.dataSource = GeometryLightPrimDataSource::New(prim.dataSource);
+        }
+        if (prim.primType == HdPrimTypeTokens->volume) {
             prim.dataSource = VolumePrimDataSource::New(prim.dataSource);
         }
         return prim;
@@ -159,7 +253,7 @@ public:
 private:
     DependencySceneIndex(const HdSceneIndexBaseRefPtr& input) : PassThroughSceneIndex(input)
     {
-        SetDisplayName("hdMoonray: declare volume field dependencies");
+        SetDisplayName("hdMoonray: declare volume field and geometry light dependencies");
     }
 };
 

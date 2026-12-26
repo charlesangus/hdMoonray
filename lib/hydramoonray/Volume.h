@@ -36,8 +36,14 @@ protected:
     
     bool isVolume() override { return true; }
     bool supportsUserData() override { return false; }
+    void adjustAssignment(pxr::HdSceneDelegate* sceneDelegate, RenderDelegate& renderDelegate,
+                          scene_rdl2::rdl2::LayerAssignment& assignment) override;
 
 private:
+    // A volume with LightAPI lights through the emission of a copy of its volume shader.
+    bool mIsLight = false;
+    bool mWarnedLightShader = false;
+
     Volume(const Volume&)             = delete;
     Volume &operator =(const Volume&) = delete;
 };
