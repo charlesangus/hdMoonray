@@ -189,8 +189,20 @@ colorTemperatureToRGB(float kelvin)
                         scene_rdl2::math::clamp(b, 0.0f, 1.0f));
 }
 
+static float
+luxFloatInput(const pxr::SdfPath& id,
+              pxr::HdSceneDelegate* sceneDelegate,
+              const pxr::TfToken& name,
+              float fallback)
+{
+    pxr::VtValue val = sceneDelegate->GetLightParamValue(id, name);
+    return val.IsHolding<float>() ? val.UncheckedGet<float>() : fallback;
+}
+
 pxr::GfVec3f
-luxLightColor(const pxr::SdfPath& id, pxr::HdSceneDelegate* sceneDelegate)
+luxLightColor(const pxr::SdfPath& id,
+              pxr::HdSceneDelegate* sceneDelegate,
+              RenderDelegate& renderDelegate)
 {
     pxr::GfVec3f color(1.0f);
     pxr::VtValue val = sceneDelegate->GetLightParamValue(id, pxr::HdLightTokens->color);
@@ -206,13 +218,32 @@ luxLightColor(const pxr::SdfPath& id, pxr::HdSceneDelegate* sceneDelegate)
             // compared to the Karma renderer.   To better match this we use the algorithm
             // from the following site:
             // https://tannerhelland.com/2012/09/18/convert-temperature-rgb-algorithm-code.html
-            pxr::GfVec3f  tempRgb = colorTemperatureToRGB(temperature);
+            pxr::GfVec3f tempRgb = renderDelegate.getMatchLightLevels()
+                ? pxr::UsdLuxBlackbodyTemperatureAsRgb(temperature)
+                : colorTemperatureToRGB(temperature);
             color[0] *= tempRgb[0];
             color[1] *= tempRgb[1];
             color[2] *= tempRgb[2];
         }
     }
     return color;
+}
+
+pxr::TfToken
+luxShadowLinkCategory(const pxr::SdfPath& id,
+                      pxr::HdSceneDelegate* sceneDelegate,
+                      RenderDelegate& renderDelegate)
+{
+    if (renderDelegate.getMatchLightLevels()) {
+        pxr::VtValue val = sceneDelegate->GetLightParamValue(id, pxr::HdLightTokens->shadowEnable);
+        if (val.IsHolding<bool>() && !val.UncheckedGet<bool>()) {
+            // Not a path, so no shadowLink collection can share it: no geometry is in the
+            // light's shadow link, and every geometry it lights lists it in its ShadowSet.
+            static const pxr::TfToken noShadowsCategory("hdMoonray:noShadows");
+            return noShadowsCategory;
+        }
+    }
+    return sceneDelegate->GetLightParamValue(id, pxr::HdTokens->shadowLink).GetWithDefault<pxr::TfToken>();
 }
 
 void
@@ -284,6 +315,29 @@ syncLightInputs(scene_rdl2::rdl2::Light* light,
             continue;
         }
 
+        if (renderDelegate.getMatchLightLevels()) {
+            // MoonRay has no diffuse or specular multipliers; only a zero one can be honoured,
+            // by hiding the light from those lobes.
+            if (attrName == "visible_diffuse_reflection" || attrName == "visible_diffuse_transmission") {
+                light->set(AttributeKey<Bool>(**it),
+                           luxFloatInput(id, sceneDelegate, pxr::HdLightTokens->diffuse, 1.0f) > 0.0f);
+                continue;
+            }
+            if (attrName == "visible_glossy_reflection" || attrName == "visible_glossy_transmission" ||
+                attrName == "visible_mirror_reflection" || attrName == "visible_mirror_transmission") {
+                light->set(AttributeKey<Bool>(**it),
+                           luxFloatInput(id, sceneDelegate, pxr::HdLightTokens->specular, 1.0f) > 0.0f);
+                continue;
+            }
+            // UsdLux's unlimited distance is -1; MoonRay's is 0.
+            if (attrName == "max_shadow_distance") {
+                const float distance =
+                    luxFloatInput(id, sceneDelegate, pxr::HdLightTokens->shadowDistance, -1.0f);
+                light->set(AttributeKey<Float>(**it), distance > 0.0f ? distance : 0.0f);
+                continue;
+            }
+        }
+
         // Find the equivalent Lux attribute
         static const std::map<std::string,pxr::TfToken> map = {
             { "color", pxr::HdLightTokens->color },
@@ -337,7 +391,7 @@ syncLightInputs(scene_rdl2::rdl2::Light* light,
                 light->set(AttributeKey<float>(**it), radius);
                 continue;
             } else if (luxName == pxr::HdLightTokens->color) {
-                pxr::GfVec3f color = luxLightColor(id, sceneDelegate);
+                pxr::GfVec3f color = luxLightColor(id, sceneDelegate, renderDelegate);
                 light->set(AttributeKey<scene_rdl2::rdl2::Rgb>(**it), reinterpret_cast<scene_rdl2::rdl2::Rgb&>(color));
                 continue;
 
@@ -462,7 +516,7 @@ Light::Sync(pxr::HdSceneDelegate *sceneDelegate,
             categoriesChanged = true;
         }
         // "shadowLink" is much the same
-        t = sceneDelegate->GetLightParamValue(id, pxr::HdTokens->shadowLink).GetWithDefault<pxr::TfToken>();
+        t = luxShadowLinkCategory(id, sceneDelegate, renderDelegate);
         if (initialize || t != mShadowLinkCategory) {
             if (!initialize) {
                 renderDelegate.releaseCategory(mLight, RenderDelegate::CategoryType::ShadowLink, mShadowLinkCategory);

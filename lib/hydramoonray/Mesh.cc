@@ -625,7 +625,7 @@ Mesh::syncMeshLight(HdSceneDelegate* sceneDelegate,
     RenderDelegate::MeshLightState state;
     state.on = intensity > 0;
     state.lightLink = sceneDelegate->GetLightParamValue(id, HdTokens->lightLink).GetWithDefault<TfToken>();
-    state.shadowLink = sceneDelegate->GetLightParamValue(id, HdTokens->shadowLink).GetWithDefault<TfToken>();
+    state.shadowLink = luxShadowLinkCategory(id, sceneDelegate, renderDelegate);
 
     {
         UpdateGuard guard(renderDelegate, mMeshLight);

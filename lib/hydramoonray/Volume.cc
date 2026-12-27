@@ -146,7 +146,7 @@ Volume::adjustAssignment(HdSceneDelegate* sceneDelegate,
         val = sceneDelegate->GetLightParamValue(id, HdLightTokens->exposure);
         if (val.IsHolding<float>()) intensity *= std::exp2(val.UncheckedGet<float>());
     }
-    const GfVec3f color = luxLightColor(id, sceneDelegate);
+    const GfVec3f color = luxLightColor(id, sceneDelegate, renderDelegate);
 
     UpdateGuard guard(renderDelegate, lightShader);
     if (&lightShader->getSceneClass() == &sceneClass) {

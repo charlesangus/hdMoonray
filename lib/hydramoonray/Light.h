@@ -27,7 +27,15 @@ void syncLightInputs(scene_rdl2::rdl2::Light* light,
                      bool rectToSpotlight);
 
 // The UsdLux color input of id, times its color temperature when that is enabled.
-pxr::GfVec3f luxLightColor(const pxr::SdfPath& id, pxr::HdSceneDelegate* sceneDelegate);
+pxr::GfVec3f luxLightColor(const pxr::SdfPath& id,
+                           pxr::HdSceneDelegate* sceneDelegate,
+                           RenderDelegate& renderDelegate);
+
+// The shadow-link category of id: its shadowLink collection, or one no geometry carries when
+// light levels are matched and shadow:enable is off.
+pxr::TfToken luxShadowLinkCategory(const pxr::SdfPath& id,
+                                   pxr::HdSceneDelegate* sceneDelegate,
+                                   RenderDelegate& renderDelegate);
 
 // The rdl2 intensity for a UsdLux intensity, once syncLightInputs has filled light.
 float rdlLightIntensity(const scene_rdl2::rdl2::Light* light,
