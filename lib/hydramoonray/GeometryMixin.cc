@@ -238,7 +238,6 @@ GeometryMixin::assign(HdSceneDelegate* sceneDelegate,
                           sceneDelegate, 
                           &rprim, 
                           isVolume());
-            adjustAssignment(sceneDelegate, renderDelegate, assignment);
 
             // add the assignment to the Layer table
             renderDelegate.assign(mGeometry, assignment);

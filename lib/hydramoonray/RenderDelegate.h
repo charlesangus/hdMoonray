@@ -261,6 +261,7 @@ public:
 
     // Adds geometry with no assignment (used for mesh lights)
     void addUnassigned(scene_rdl2::rdl2::Geometry* geometry);
+    void removeUnassigned(scene_rdl2::rdl2::Geometry* geometry);
 
     // a "category" is a USD collection used to assign geometry to
     // lights, light shadows or light filters. A light may have two

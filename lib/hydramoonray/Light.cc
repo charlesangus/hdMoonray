@@ -236,7 +236,11 @@ luxShadowLinkCategory(const pxr::SdfPath& id,
 {
     if (renderDelegate.getMatchLightLevels()) {
         pxr::VtValue val = sceneDelegate->GetLightParamValue(id, pxr::HdLightTokens->shadowEnable);
-        if (val.IsHolding<bool>() && !val.UncheckedGet<bool>()) {
+        const bool disabled = val.IsHolding<bool>() && !val.UncheckedGet<bool>();
+        // MoonRay reads a zero max_shadow_distance as unlimited, but UsdLux's zero casts none.
+        const bool zeroDistance =
+            luxFloatInput(id, sceneDelegate, pxr::HdLightTokens->shadowDistance, -1.0f) == 0.0f;
+        if (disabled || zeroDistance) {
             // Not a path, so no shadowLink collection can share it: no geometry is in the
             // light's shadow link, and every geometry it lights lists it in its ShadowSet.
             static const pxr::TfToken noShadowsCategory("hdMoonray:noShadows");
@@ -320,16 +324,17 @@ syncLightInputs(scene_rdl2::rdl2::Light* light,
             // by hiding the light from those lobes.
             if (attrName == "visible_diffuse_reflection" || attrName == "visible_diffuse_transmission") {
                 light->set(AttributeKey<Bool>(**it),
-                           luxFloatInput(id, sceneDelegate, pxr::HdLightTokens->diffuse, 1.0f) > 0.0f);
+                           luxFloatInput(id, sceneDelegate, pxr::HdLightTokens->diffuse, 1.0f) != 0.0f);
                 continue;
             }
             if (attrName == "visible_glossy_reflection" || attrName == "visible_glossy_transmission" ||
                 attrName == "visible_mirror_reflection" || attrName == "visible_mirror_transmission") {
                 light->set(AttributeKey<Bool>(**it),
-                           luxFloatInput(id, sceneDelegate, pxr::HdLightTokens->specular, 1.0f) > 0.0f);
+                           luxFloatInput(id, sceneDelegate, pxr::HdLightTokens->specular, 1.0f) != 0.0f);
                 continue;
             }
-            // UsdLux's unlimited distance is -1; MoonRay's is 0.
+            // UsdLux's unlimited distance is -1; MoonRay's is 0. A zero distance casts no
+            // shadows through the shadow link category instead.
             if (attrName == "max_shadow_distance") {
                 const float distance =
                     luxFloatInput(id, sceneDelegate, pxr::HdLightTokens->shadowDistance, -1.0f);

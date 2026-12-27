@@ -715,6 +715,11 @@ Mesh::releaseMeshLight(HdSceneDelegate* sceneDelegate, RenderDelegate& renderDel
     }
     renderDelegate.setMeshLight(mMeshLight, std::nullopt);
     mMeshLight = nullptr;
+    if (mMeshLightGeometry) {
+        // RDL objects cannot be deleted; out of the geometry set, MoonRay no longer loads it
+        renderDelegate.removeUnassigned(mMeshLightGeometry);
+        mMeshLightGeometry = nullptr;
+    }
     if (sceneDelegate && mGeometry) {
         UpdateGuard guard(renderDelegate, mGeometry);
         setRayVisibility(sceneDelegate, RayVisibility::All);

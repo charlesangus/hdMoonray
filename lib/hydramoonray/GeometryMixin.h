@@ -12,7 +12,6 @@
 namespace scene_rdl2 {namespace rdl2 {
     class Geometry;
     class UserData;
-    struct LayerAssignment;
 } }
 
 namespace hdMoonray {
@@ -82,9 +81,6 @@ protected:
     virtual bool isVolume() { return false; }
     // return true if this geometry supports UserData
     virtual bool supportsUserData() { return true; }
-    // may change the material assignment of the whole geometry before it is assigned
-    virtual void adjustAssignment(pxr::HdSceneDelegate* sceneDelegate, RenderDelegate& renderDelegate,
-                                  scene_rdl2::rdl2::LayerAssignment& assignment) {}
 
     // Subclass must fill these in if there are any parts.
     std::vector<std::string> partList;

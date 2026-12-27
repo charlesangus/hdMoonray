@@ -80,7 +80,7 @@ locatorDataSource(const HdDataSourceLocator& locator)
     return HdRetainedTypedSampledDataSource<HdDataSourceLocator>::New(locator);
 }
 
-// A mesh or volume with LightAPI reads its light inputs, and the emission of its material, when
+// A mesh with LightAPI reads its light inputs, and the emission of its material, when
 // its primvars are dirty: no rprim dirty bit stands for its light or its material's network.
 class GeometryLightPrimDataSource final : public HdContainerDataSource
 {
@@ -226,8 +226,8 @@ protected:
 
 TF_DECLARE_REF_PTRS(DependencySceneIndex);
 
-// Declares, on each volume, a dependency on every field bound to it, and on each mesh or volume
-// with LightAPI, the dependencies of GeometryLightPrimDataSource.
+// Declares, on each volume, a dependency on every field bound to it, and on each mesh with
+// LightAPI, the dependencies of GeometryLightPrimDataSource.
 class DependencySceneIndex final : public PassThroughSceneIndex
 {
 public:
@@ -240,7 +240,7 @@ public:
     {
         HdSceneIndexPrim prim = _GetInputSceneIndex()->GetPrim(primPath);
         if (not prim.dataSource) return prim;
-        if ((prim.primType == HdPrimTypeTokens->mesh || prim.primType == HdPrimTypeTokens->volume) &&
+        if (prim.primType == HdPrimTypeTokens->mesh &&
             HdLightSchema::GetFromParent(prim.dataSource)) {
             prim.dataSource = GeometryLightPrimDataSource::New(prim.dataSource);
         }

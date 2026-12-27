@@ -738,6 +738,14 @@ RenderDelegate::addUnassigned(scene_rdl2::rdl2::Geometry* geometry)
 }
 
 void
+RenderDelegate::removeUnassigned(scene_rdl2::rdl2::Geometry* geometry)
+{
+    std::lock_guard<std::mutex> guard(layerMutex);
+    UpdateGuard guard2(mAllGeometry);
+    mAllGeometry->remove(geometry);
+}
+
+void
 RenderDelegate::setCategory(scene_rdl2::rdl2::SceneObject* obj,
                             CategoryType type,
                             const pxr::TfToken& id)
