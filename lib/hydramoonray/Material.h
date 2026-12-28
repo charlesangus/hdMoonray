@@ -7,6 +7,7 @@
 #include <pxr/imaging/hd/rprim.h>
 
 #include <pxr/base/gf/vec3f.h>
+#include <scene_rdl2/scene/rdl2/Types.h>
 
 #include <map>
 #include <mutex>
@@ -17,6 +18,7 @@
 namespace scene_rdl2 { namespace rdl2 {
 class SceneObject;
 class Material;
+class Map;
 class Displacement;
 class VolumeShader;
 struct LayerAssignment;
@@ -49,9 +51,13 @@ public:
     // True if usdview has enabled scene material
     bool isEnabled() const;
 
-    // The emissiveColor of the "surface" terminal when it is a UsdPreviewSurface with nothing
-    // connected to that input; empty for any other material, or when scene materials are off.
-    std::optional<pxr::GfVec3f> constantEmissiveColor() const;
+    // What a surface material emits as MoonRay evaluates it: color, times map when one is bound.
+    struct SurfaceEmission {
+        scene_rdl2::rdl2::Rgb color = scene_rdl2::rdl2::Rgb(0.0f);
+        scene_rdl2::rdl2::Map* map = nullptr;
+    };
+    // Empty for a material class whose emission is not one colour input, such as a layer or mix.
+    static std::optional<SurfaceEmission> surfaceEmission(const scene_rdl2::rdl2::Material&);
 
     // Returns the "surface" terminal. Returns default if blank, error material if not found or other error
     scene_rdl2::rdl2::Material* getMaterial(RenderDelegate&, pxr::HdSceneDelegate*, const pxr::HdRprim*);

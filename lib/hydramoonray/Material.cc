@@ -19,6 +19,7 @@
 
 // nb, must use full name scene_rdl2::rdl2::Material...
 #include <scene_rdl2/scene/rdl2/Layer.h>
+#include <scene_rdl2/scene/rdl2/Map.h>
 #include <scene_rdl2/scene/rdl2/Material.h>
 #include <scene_rdl2/scene/rdl2/Displacement.h>
 #include <scene_rdl2/scene/rdl2/VolumeShader.h>
@@ -266,31 +267,48 @@ bool Material::isEnabled() const
     return mResource.IsHolding<pxr::HdMaterialNetworkMap>();
 }
 
-std::optional<pxr::GfVec3f>
-Material::constantEmissiveColor() const
+namespace {
+
+const scene_rdl2::rdl2::Attribute*
+findAttribute(const scene_rdl2::rdl2::SceneClass& sceneClass, const std::string& name,
+              scene_rdl2::rdl2::AttributeType type)
 {
-    static const pxr::TfToken emissiveColor("emissiveColor");
-    static const pxr::TfToken previewSurface("UsdPreviewSurface");
-    static const pxr::TfToken mtlxPreviewSurface("ND_UsdPreviewSurface_surfaceshader");
-
-    if (not isEnabled()) return std::nullopt;
-    const pxr::HdMaterialNetworkMap& networkmap = mResource.UncheckedGet<pxr::HdMaterialNetworkMap>();
-    auto i = networkmap.map.find(pxr::HdMaterialTerminalTokens->surface);
-    if (i == networkmap.map.end() || i->second.nodes.empty()) return std::nullopt;
-
-    const pxr::HdMaterialNetwork& network = i->second;
-    const pxr::HdMaterialNode& terminal = network.nodes.back();
-    if (terminal.identifier != previewSurface && terminal.identifier != mtlxPreviewSurface) {
-        return std::nullopt;
+    try {
+        const scene_rdl2::rdl2::Attribute* attribute = sceneClass.getAttribute(name);
+        return attribute->getType() == type ? attribute : nullptr;
+    } catch (const scene_rdl2::except::KeyError&) {
+        return nullptr;
     }
-    for (const pxr::HdMaterialRelationship& rel : network.relationships) {
-        if (rel.outputId == terminal.path && rel.outputName == emissiveColor) return std::nullopt;
+}
+
+}
+
+std::optional<Material::SurfaceEmission>
+Material::surfaceEmission(const scene_rdl2::rdl2::Material& material)
+{
+    const scene_rdl2::rdl2::SceneClass& sceneClass = material.getSceneClass();
+    // UsdPreviewSurface names it emissiveColor; the Dwa materials gate theirs with show_emission.
+    const scene_rdl2::rdl2::Attribute* color =
+        findAttribute(sceneClass, "emissiveColor", scene_rdl2::rdl2::TYPE_RGB);
+    if (!color) {
+        const scene_rdl2::rdl2::Attribute* show =
+            findAttribute(sceneClass, "show_emission", scene_rdl2::rdl2::TYPE_BOOL);
+        color = show ? findAttribute(sceneClass, "emission", scene_rdl2::rdl2::TYPE_RGB) : nullptr;
+        if (!color) return std::nullopt;
+        if (!material.get(scene_rdl2::rdl2::AttributeKey<scene_rdl2::rdl2::Bool>(*show))) {
+            return SurfaceEmission{};
+        }
     }
-    auto param = terminal.parameters.find(emissiveColor);
-    if (param == terminal.parameters.end()) return pxr::GfVec3f(0.0f);
-    if (param->second.IsHolding<pxr::GfVec3f>()) return param->second.UncheckedGet<pxr::GfVec3f>();
-    if (param->second.IsHolding<pxr::GfVec3d>()) return pxr::GfVec3f(param->second.UncheckedGet<pxr::GfVec3d>());
-    return std::nullopt;
+
+    SurfaceEmission emission;
+    emission.color = material.get(scene_rdl2::rdl2::AttributeKey<scene_rdl2::rdl2::Rgb>(*color));
+    // MoonRay multiplies a bound map by the value, and samples no map under a black value.
+    if (scene_rdl2::math::isBlack(emission.color)) return SurfaceEmission{};
+    if (scene_rdl2::rdl2::SceneObject* bound = material.getBinding(*color)) {
+        emission.map = bound->asA<scene_rdl2::rdl2::Map>();
+        if (!emission.map) return std::nullopt;
+    }
+    return emission;
 }
 
 // Build the tree of shaders, return the final output

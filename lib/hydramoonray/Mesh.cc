@@ -34,7 +34,10 @@
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/imaging/pxOsd/tokens.h>
 #include <scene_rdl2/scene/rdl2/Geometry.h>
+#include <scene_rdl2/scene/rdl2/Layer.h>
 #include <scene_rdl2/scene/rdl2/Light.h>
+#include <scene_rdl2/scene/rdl2/Map.h>
+#include <scene_rdl2/scene/rdl2/Material.h>
 #include <scene_rdl2/scene/rdl2/UserData.h>
 
 #include <iostream>
@@ -635,19 +638,30 @@ Mesh::syncMeshLight(HdSceneDelegate* sceneDelegate,
                         rdlLightIntensity(mMeshLight, intensity, renderDelegate));
         syncLightFilters(mMeshLight, id, sceneDelegate, renderDelegate);
 
+        // The light casts the material's emission times its own inputs, so a mesh whose material
+        // emits nothing, or emits in a way MoonRay cannot hand the light, casts no light.
+        scene_rdl2::rdl2::SceneObject* map = nullptr;
         if (syncMode == materialGlowTintsLightToken) {
-            const SdfPath& materialId = GetMaterialId();
-            const Material* material = materialId.IsEmpty() ? nullptr : static_cast<const Material*>(
-                sceneDelegate->GetRenderIndex().GetSprim(HdPrimTypeTokens->material, materialId));
-            const std::optional<GfVec3f> emission =
-                material ? material->constantEmissiveColor() : std::nullopt;
-            if (emission) {
-                scene_rdl2::rdl2::Rgb color = mMeshLight->get(scene_rdl2::rdl2::Light::sColorKey);
-                color.r *= (*emission)[0];
-                color.g *= (*emission)[1];
-                color.b *= (*emission)[2];
-                mMeshLight->set(scene_rdl2::rdl2::Light::sColorKey, color);
+            scene_rdl2::rdl2::LayerAssignment assignment;
+            Material::get(assignment, GetMaterialId(), renderDelegate, sceneDelegate, this);
+            std::optional<Material::SurfaceEmission> emission;
+            if (assignment.mMaterial) emission = Material::surfaceEmission(*assignment.mMaterial);
+            if (!emission && !mWarnedUnknownEmission) {
+                Logger::warn(id, ": MoonRay cannot take the emission of ",
+                             assignment.mMaterial ? assignment.mMaterial->getSceneClass().getName()
+                                                  : std::string("its material"),
+                             " into the mesh light, which casts no light");
+                mWarnedUnknownEmission = true;
             }
+            const scene_rdl2::rdl2::Rgb tint = emission ? emission->color : scene_rdl2::rdl2::Rgb(0.0f);
+            map = emission ? emission->map : nullptr;
+            mMeshLight->set(scene_rdl2::rdl2::Light::sColorKey,
+                            mMeshLight->get(scene_rdl2::rdl2::Light::sColorKey) * tint);
+        }
+        if (map != mMeshLight->get<scene_rdl2::rdl2::SceneObject*>("map_shader")) {
+            mMeshLight->set("map_shader", map);
+            // MoonRay hands a mesh light's map to its geometry only when that geometry updates.
+            mMeshLightGeometry->requestUpdate();
         }
 
         // Camera rays see the mesh's own material unless the mode leaves it no response.

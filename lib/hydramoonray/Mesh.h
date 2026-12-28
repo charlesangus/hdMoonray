@@ -90,6 +90,7 @@ private:
     // a polygon copy of mGeometry that is in no layer.
     bool mIsLight = false;
     bool mWarnedInstancedLight = false;
+    bool mWarnedUnknownEmission = false;
     scene_rdl2::rdl2::Light* mMeshLight = nullptr;
     scene_rdl2::rdl2::Geometry* mMeshLightGeometry = nullptr;
 };
