@@ -91,6 +91,7 @@ private:
     bool mIsLight = false;
     bool mWarnedInstancedLight = false;
     bool mWarnedUnknownEmission = false;
+    bool mWarnedDefaultMaterial = false;
     scene_rdl2::rdl2::Light* mMeshLight = nullptr;
     scene_rdl2::rdl2::Geometry* mMeshLightGeometry = nullptr;
 };

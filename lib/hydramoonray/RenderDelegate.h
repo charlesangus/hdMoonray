@@ -362,6 +362,9 @@ public:
     void markAllRprimsDirty(pxr::HdDirtyBits bits);
     void markRprimVisibilityDirty(const pxr::SdfPath& id);
     void markLightsDirty();
+    // A mesh light reads its tint and map from its mesh's material, whose edits dirty only the
+    // material sprim.
+    void markMeshLightsOfMaterialDirty(const pxr::SdfPath& materialId);
 
     // Sends the queued prims' dirtying to the render index, outside SyncAll, and
     // returns true when there was some, so that they sync on the next execute.
@@ -479,6 +482,7 @@ private:
     std::mutex mPendingDirtyMutex;
     pxr::HdDirtyBits mPendingAllRprimsDirty = 0;
     std::set<pxr::SdfPath> mPendingVisibilityDirty;
+    std::set<pxr::SdfPath> mPendingMeshLightMaterials;
     bool mPendingSubdivisionDirty = false;
     bool mPendingDoubleSidedDirty = false;
     bool mPendingLightsDirty = false;

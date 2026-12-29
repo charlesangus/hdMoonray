@@ -122,6 +122,7 @@ RenderDelegate::CommitResources(pxr::HdChangeTracker *tracker)
         std::lock_guard<std::mutex> lock(mPendingDirtyMutex);
         mPendingAllRprimsDirty = 0;
         mPendingVisibilityDirty.clear();
+        mPendingMeshLightMaterials.clear();
         mPendingSubdivisionDirty = false;
         mPendingDoubleSidedDirty = false;
         mPendingLightsDirty = false;
@@ -1037,6 +1038,12 @@ void RenderDelegate::markRprimVisibilityDirty(const pxr::SdfPath& id)
     mPendingVisibilityDirty.insert(id);
 }
 
+void RenderDelegate::markMeshLightsOfMaterialDirty(const pxr::SdfPath& materialId)
+{
+    std::lock_guard<std::mutex> lock(mPendingDirtyMutex);
+    mPendingMeshLightMaterials.insert(materialId);
+}
+
 void RenderDelegate::markLightsDirty()
 {
     std::lock_guard<std::mutex> lock(mPendingDirtyMutex);
@@ -1080,11 +1087,13 @@ bool RenderDelegate::sendPendingDirty(pxr::HdRenderIndex& index)
 
     pxr::HdDirtyBits allRprims;
     std::set<pxr::SdfPath> visibility;
+    std::set<pxr::SdfPath> meshLightMaterials;
     bool subdivision, doubleSided, lights;
     {
         std::lock_guard<std::mutex> lock(mPendingDirtyMutex);
         allRprims = mPendingAllRprimsDirty;
         visibility.swap(mPendingVisibilityDirty);
+        meshLightMaterials.swap(mPendingMeshLightMaterials);
         subdivision = mPendingSubdivisionDirty;
         doubleSided = mPendingDoubleSidedDirty;
         lights = mPendingLightsDirty;
@@ -1101,6 +1110,8 @@ bool RenderDelegate::sendPendingDirty(pxr::HdRenderIndex& index)
         rprimLocators(pxr::HdPrimTypeTokens->mesh, pxr::HdChangeTracker::DirtyDoubleSided);
     static const pxr::HdDataSourceLocatorSet meshPrimvarLocators =
         rprimLocators(pxr::HdPrimTypeTokens->mesh, pxr::HdChangeTracker::DirtyPrimvar);
+    static const pxr::HdDataSourceLocatorSet meshMaterialLocators =
+        rprimLocators(pxr::HdPrimTypeTokens->mesh, pxr::HdChangeTracker::DirtyMaterialId);
 
     pxr::HdSceneIndexObserver::DirtiedPrimEntries entries;
     if (allRprims) {
@@ -1110,6 +1121,12 @@ bool RenderDelegate::sendPendingDirty(pxr::HdRenderIndex& index)
     }
     for (const pxr::SdfPath& id : visibility) {
         if (index.HasRprim(id)) entries.emplace_back(id, visibilityLocators);
+    }
+    if (not meshLightMaterials.empty()) {
+        for (const Mesh* p : mMeshes) {
+            if (p->isMeshLight() && meshLightMaterials.count(p->GetMaterialId()))
+                entries.emplace_back(p->GetId(), meshMaterialLocators);
+        }
     }
     if (subdivision) {
         for (const Mesh* p : mMeshes) {

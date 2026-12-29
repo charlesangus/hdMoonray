@@ -257,6 +257,7 @@ Material::Sync(pxr::HdSceneDelegate *sceneDelegate,
         if (mMaterial) getMaterial(renderDelegate, sceneDelegate, mGeom);
         if (mDisplacement) getDisplacement(renderDelegate, sceneDelegate, mGeom);
         if (mVolumeShader) getVolumeShader(renderDelegate, sceneDelegate, mGeom);
+        renderDelegate.markMeshLightsOfMaterialDirty(id);
     }
     *dirtyBits &= ~AllDirty;
     hdmLogSyncEnd(id);

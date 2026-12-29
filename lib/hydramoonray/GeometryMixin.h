@@ -11,6 +11,7 @@
 
 namespace scene_rdl2 {namespace rdl2 {
     class Geometry;
+    class Material;
     class UserData;
 } }
 
@@ -51,6 +52,9 @@ public:
 
     // Return geometry if it has already been created
     scene_rdl2::rdl2::Geometry* geometry() const { return mGeometry; }
+
+    // The material assign() gave the whole geometry when it was last visible, null before then
+    scene_rdl2::rdl2::Material* assignedMaterial() const { return mAssignedMaterial; }
 
     bool isPrimvarUsed(const pxr::TfToken& name) { return mAppliedPrimvars.count(name) > 0; }
 
@@ -149,6 +153,7 @@ private:
 
     // RDL geometry object generated for the rprim
     scene_rdl2::rdl2::Geometry* mGeometry = nullptr;
+    scene_rdl2::rdl2::Material* mAssignedMaterial = nullptr;
 
     // names of the primvars used by this object at last sync. We need this
     // to detect whether a primvar was removed.

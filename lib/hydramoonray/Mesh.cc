@@ -642,14 +642,19 @@ Mesh::syncMeshLight(HdSceneDelegate* sceneDelegate,
         // emits nothing, or emits in a way MoonRay cannot hand the light, casts no light.
         scene_rdl2::rdl2::SceneObject* map = nullptr;
         if (syncMode == materialGlowTintsLightToken) {
-            scene_rdl2::rdl2::LayerAssignment assignment;
-            Material::get(assignment, GetMaterialId(), renderDelegate, sceneDelegate, this);
+            const scene_rdl2::rdl2::Material* material = assignedMaterial();
             std::optional<Material::SurfaceEmission> emission;
-            if (assignment.mMaterial) emission = Material::surfaceEmission(*assignment.mMaterial);
-            if (!emission && !mWarnedUnknownEmission) {
+            if (material) emission = Material::surfaceEmission(*material);
+            if (material && material == renderDelegate.defaultMaterial()) {
+                // The mesh has no material, or none MoonRay is given, as with scene materials off.
+                if (!mWarnedDefaultMaterial) {
+                    Logger::warn(id, ": the mesh renders with MoonRay's default material, which "
+                                 "does not emit, so its mesh light casts no light");
+                    mWarnedDefaultMaterial = true;
+                }
+            } else if (material && !emission && !mWarnedUnknownEmission) {
                 Logger::warn(id, ": MoonRay cannot take the emission of ",
-                             assignment.mMaterial ? assignment.mMaterial->getSceneClass().getName()
-                                                  : std::string("its material"),
+                             material->getSceneClass().getName(),
                              " into the mesh light, which casts no light");
                 mWarnedUnknownEmission = true;
             }
