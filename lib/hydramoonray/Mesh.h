@@ -65,8 +65,11 @@ private:
                         const pxr::TfToken& reprToken);
     void syncSubdivTags(const pxr::PxOsdSubdivTags& tags);
     void syncCryptomatteUserData(RenderDelegate& renderDelegate);
+    static bool drawnAsSubdivision(const pxr::HdMeshTopology& topology,
+                                   RenderDelegate& renderDelegate,
+                                   const pxr::TfToken& reprToken);
     // Returns true when the set of dropped faces changed.
-    bool updateHoles(const pxr::HdMeshTopology& topology);
+    bool updateHoles(const pxr::HdMeshTopology& topology, bool asSubdivision);
     // Returns true when out replaces value: the primvar without its hole
     // entries, or empty when it cannot be remapped.
     bool dropHoleEntries(const pxr::TfToken& name, const pxr::VtValue& value,
@@ -77,10 +80,12 @@ private:
     void syncMeshLightGeometry(RenderDelegate& renderDelegate);
     void releaseMeshLight(pxr::HdSceneDelegate* sceneDelegate, RenderDelegate& renderDelegate);
 
-    // MoonRay meshes have no hole attribute, so hole faces are removed from the
-    // topology and from every per-face and per-face-vertex primvar.
-    bool mHasHoles = false;
+    // The hole faces of a subdivision surface shape the surface around them, so MoonRay is given
+    // the whole mesh and the indices of its holes. On a mesh drawn as polygons they shape nothing,
+    // and are removed from the topology and from every per-face and per-face-vertex primvar.
+    bool mDropsHoles = false;
     bool mHasSubdivisionScheme = false;
+    std::vector<int> mHoleIndices;    // the valid ones, whether dropped or not
     std::vector<int> mFaceRemap;      // old face -> new face, -1 for a hole
     std::vector<int> mKeptFaces;      // old index of each surviving face
     std::vector<int> mKeptCorners;    // old face-vertex index of each surviving corner

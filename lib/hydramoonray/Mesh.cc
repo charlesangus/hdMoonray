@@ -78,6 +78,7 @@ const std::string rdlAttrSubdCreaseIndices("subd_crease_indices");
 const std::string rdlAttrSubdCreaseSharpnesses("subd_crease_sharpnesses");
 const std::string rdlAttrSubdCornerIndices("subd_corner_indices");
 const std::string rdlAttrSubdCornerSharpnesses("subd_corner_sharpnesses");
+const std::string rdlAttrSubdHoleIndices("subd_hole_indices");
 const std::string rdlAttrNormalList("normal_list");
 const std::string rdlAttrUvList("uv_list");
 const std::string rdlClassMeshLight("MeshLight");
@@ -189,19 +190,39 @@ Gather gatherAnyArray(const VtValue& value, const std::vector<int>& indices, VtV
 }
 
 bool
-Mesh::updateHoles(const HdMeshTopology& topology)
+Mesh::drawnAsSubdivision(const HdMeshTopology& topology, RenderDelegate& renderDelegate,
+                         const TfToken& reprToken)
 {
-    const VtIntArray& holes = topology.GetHoleIndices();
+    // subd is disabled if
+    // - the repr has flat shading enabled
+    // - the "forcePolygon" render setting is on, or
+    // - the subd scheme is "none"
+    return !_GetReprDesc(reprToken)[0].flatShadingEnabled &&
+           !renderDelegate.getForcePolygon() &&
+           topology.GetScheme() != PxOsdOpenSubdivTokens->none;
+}
+
+bool
+Mesh::updateHoles(const HdMeshTopology& topology, bool asSubdivision)
+{
     const VtIntArray& counts = topology.GetFaceVertexCounts();
+    std::vector<bool> isHole;
+    for (int h : topology.GetHoleIndices()) {
+        if (h >= 0 && size_t(h) < counts.size()) {
+            isHole.resize(counts.size(), false);
+            isHole[h] = true;
+        }
+    }
+    std::vector<int> holeIndices;
+    for (size_t f = 0; f < isHole.size(); ++f) {
+        if (isHole[f]) holeIndices.push_back(int(f));
+    }
+
     std::vector<int> faceRemap;
     std::vector<int> keptFaces;
     std::vector<int> keptCorners;
-    const bool hasHoles = !holes.empty();
-    if (hasHoles) {
-        std::vector<bool> isHole(counts.size(), false);
-        for (int h : holes) {
-            if (h >= 0 && size_t(h) < isHole.size()) isHole[h] = true;
-        }
+    const bool dropsHoles = !holeIndices.empty() && !asSubdivision;
+    if (dropsHoles) {
         faceRemap.assign(counts.size(), -1);
         int corner = 0;
         for (size_t f = 0; f < counts.size(); ++f) {
@@ -213,9 +234,10 @@ Mesh::updateHoles(const HdMeshTopology& topology)
             corner += counts[f];
         }
     }
-    const bool changed = hasHoles != mHasHoles || keptFaces != mKeptFaces ||
+    const bool changed = dropsHoles != mDropsHoles || keptFaces != mKeptFaces ||
                          keptCorners != mKeptCorners;
-    mHasHoles = hasHoles;
+    mDropsHoles = dropsHoles;
+    mHoleIndices = std::move(holeIndices);
     mFaceRemap = std::move(faceRemap);
     mKeptFaces = std::move(keptFaces);
     mKeptCorners = std::move(keptCorners);
@@ -226,7 +248,7 @@ bool
 Mesh::dropHoleEntries(const TfToken& name, const VtValue& value, const HdInterpolation& interp,
                       VtValue& out)
 {
-    if (!mHasHoles || value.IsEmpty()) return false;
+    if (!mDropsHoles || value.IsEmpty()) return false;
     const std::vector<int>* indices = nullptr;
     if (interp == HdInterpolationUniform) indices = &mKeptFaces;
     else if (interp == HdInterpolationFaceVarying) indices = &mKeptCorners;
@@ -259,7 +281,7 @@ Mesh::syncTopology(const HdMeshTopology& topology)
 
     const VtIntArray& faceVertexCounts = topology.GetFaceVertexCounts();
     const VtIntArray& faceVertexIndices = topology.GetFaceVertexIndices();
-    if (mHasHoles) {
+    if (mDropsHoles) {
         IntVector counts;
         counts.reserve(mKeptFaces.size());
         for (int f : mKeptFaces) counts.push_back(faceVertexCounts[f]);
@@ -276,6 +298,7 @@ Mesh::syncTopology(const HdMeshTopology& topology)
                         IntVector(faceVertexIndices.begin(),
                                   faceVertexIndices.end()));
     }
+    geometry()->set(rdlAttrSubdHoleIndices, mDropsHoles ? IntVector() : mHoleIndices);
 
     TfToken orientation = topology.GetOrientation();
     int rdlOrientation = rdlOrientationRightHanded;
@@ -296,7 +319,7 @@ Mesh::syncTopology(const HdMeshTopology& topology)
     for (const HdGeomSubset& geomSubset : geomSubsets) {
         const size_t first = partFaceIndices.size();
         for (int i : geomSubset.indices) {
-            if (!mHasHoles) {
+            if (!mDropsHoles) {
                 partFaceIndices.push_back(i);
             } else if (i >= 0 && size_t(i) < mFaceRemap.size() && mFaceRemap[i] >= 0) {
                 partFaceIndices.push_back(mFaceRemap[i]);
@@ -327,14 +350,7 @@ Mesh::syncSubdivScheme(const HdMeshTopology& topology,
     if (subdScheme == PxOsdOpenSubdivTokens->bilinear) rdlScheme = rdlSubdSchemeBilinear;
     geometry()->set(rdlAttrSubdScheme, rdlScheme);
 
-    // subd is disabled if
-    // - the repr has flat shading enabled
-    // - the "forcePolgon" render setting is on, or
-    // - the subd scheme is "none"
-    bool disableSubd = _GetReprDesc(reprToken)[0].flatShadingEnabled ||
-                       renderDelegate.getForcePolygon() ||
-                       subdScheme == PxOsdOpenSubdivTokens->none;
-
+    const bool disableSubd = !drawnAsSubdivision(topology, renderDelegate, reprToken);
     geometry()->set(rdlAttrIsSubd, !disableSubd);
 
     if (not disableSubd && subdScheme == PxOsdOpenSubdivTokens->loop) {
@@ -567,11 +583,21 @@ Mesh::Sync(HdSceneDelegate *sceneDelegate,
     _UpdateVisibility(sceneDelegate, dirtyBits);
     _UpdateInstancer(sceneDelegate, dirtyBits);
 
-    // Primvars sync before topology, so the dropped faces must be known first, and
-    // primvars whose face lists changed with them must be re-read.
-    if (HdChangeTracker::IsTopologyDirty(*dirtyBits, GetId()) &&
-        updateHoles(GetMeshTopology(sceneDelegate))) {
-        *dirtyBits |= HdChangeTracker::DirtyPrimvar;
+    // Primvars sync before topology, so the dropped faces must be known first. They also change
+    // when a mesh with holes switches between subdivision and polygons, which may dirty neither
+    // its topology nor its primvars. Authored normals have a dirty bit of their own.
+    const SdfPath& id = GetId();
+    if (HdChangeTracker::IsTopologyDirty(*dirtyBits, id) ||
+        (!mHoleIndices.empty() &&
+         (HdChangeTracker::IsDisplayStyleDirty(*dirtyBits, id) ||
+          HdChangeTracker::IsReprDirty(*dirtyBits, id) ||
+          HdChangeTracker::IsSubdivTagsDirty(*dirtyBits, id)))) {
+        const HdMeshTopology topology = GetMeshTopology(sceneDelegate);
+        if (updateHoles(topology, drawnAsSubdivision(topology, renderDelegate, reprToken))) {
+            *dirtyBits |= HdChangeTracker::DirtyTopology |
+                          HdChangeTracker::DirtyPrimvar |
+                          HdChangeTracker::DirtyNormals;
+        }
     }
 
     const HdDirtyBits syncedBits = *dirtyBits;
